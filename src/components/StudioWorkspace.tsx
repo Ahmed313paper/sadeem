@@ -1,7 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
+  AlignHorizontalDistributeCenter,
+  AlignStartHorizontal,
+  AlignVerticalDistributeCenter,
   Armchair,
   BookmarkPlus,
   Box,
@@ -9,21 +14,28 @@ import {
   ChevronDown,
   ChevronUp,
   CloudRain,
+  Columns2,
+  Command,
   Compass,
   Copy,
   DoorOpen,
+  Eraser,
   Eye,
   EyeOff,
   Focus,
   Footprints,
   History,
   Layers,
+  LayoutGrid,
+  Leaf,
   Lightbulb,
   Lock,
   Map as MapIcon,
   MapPin,
+  Monitor,
   Moon,
   MousePointer2,
+  Package,
   Paintbrush,
   PanelBottom,
   PanelLeft,
@@ -37,6 +49,8 @@ import {
   Scissors,
   Search,
   Settings,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Star,
@@ -57,6 +71,8 @@ import {
   AudioEmitterItem,
   AudioEmitterPreset,
   BottomDockTab,
+  ColorGradePreset,
+  ColorGradeState,
   CustomLightItem,
   CustomLightKind,
   CustomLightingMood,
@@ -71,22 +87,32 @@ import {
   MaterialCategoryId,
   MaterialOverride,
   MeasureState,
+  ModalTransformState,
+  OutlinerColorTag,
   OutlinerGroupKey,
   PaintScope,
   PBRMaterialItem,
   PlacedFurnitureItem,
+  PlatformOs,
   ProjectSummary,
+  ResolvedThemeMode,
   SavedCameraItem,
+  ScatterConfig,
+  ScatterInstance,
   SceneLevelConfig,
   SceneLevelId,
   SceneNodeInfo,
   SectionBoxState,
   SelectedTarget,
+  SelectionToolMode,
+  ShadingOptions,
   SnapConfig,
   StudioMode,
   TransformMode,
   UpdateCheckResult,
   ViewportTelemetry,
+  WorkspaceLayout,
+  WorkspacePresetId,
 } from '../types/sadeem';
 import { t } from '../i18n/translations';
 import { HDRI_SLOTS, MATERIAL_CATEGORIES } from '../data/materials';
@@ -98,6 +124,14 @@ import {
   kelvinToHex,
   SOLAR_CITY_PRESETS,
 } from '../utils/phase2Logic';
+import {
+  COLOR_GRADE_PRESETS,
+  DEFAULT_COLOR_GRADE,
+  formatOsShortcut,
+  OUTLINER_TAG_COLORS,
+  SCATTER_ASSETS,
+  WORKSPACE_PRESETS,
+} from '../utils/phase3Logic';
 import { spatialAudioEngine } from '../utils/spatialAudio';
 import { SadeemIconMark } from './BrandMark';
 import { Viewport3D, Viewport3DHandle } from './Viewport3D';
@@ -232,14 +266,52 @@ interface StudioWorkspaceProps {
   onSaveProjectLocal: () => void;
   onCapturePng: () => void;
   onDiagnosticError: (code: string, title: string, message: string, nextStep: string) => void;
+  // Phase 3 Props
+  platformOs: PlatformOs;
+  resolvedTheme: ResolvedThemeMode;
+  osPrefersDark: boolean;
+  onCycleThemeMode: () => void;
+  activeWorkspace: WorkspacePresetId;
+  workspaceLayout: WorkspaceLayout;
+  onSelectWorkspace: (presetId: WorkspacePresetId) => void;
+  onUpdateWorkspaceLayout: (patch: Partial<WorkspaceLayout>) => void;
+  onResetWorkspaceLayout: () => void;
+  shading: ShadingOptions;
+  onUpdateShading: (patch: Partial<ShadingOptions>) => void;
+  localViewActive: boolean;
+  onExitLocalView: () => void;
+  selectionTool: SelectionToolMode;
+  onSelectionToolChange: (mode: SelectionToolMode) => void;
+  multiSelectedIds: string[];
+  onMultiSelectIds: (ids: string[]) => void;
+  onAlignSelected: (mode: 'left' | 'center_x' | 'right' | 'center_z') => void;
+  onDistributeSelected: (axis: 'x' | 'z') => void;
+  modalTransform: ModalTransformState | null;
+  scatterConfig: ScatterConfig;
+  onUpdateScatterConfig: (patch: Partial<ScatterConfig>) => void;
+  scatterInstances: ScatterInstance[];
+  onAddScatterBatch: (batch: ScatterInstance[]) => void;
+  onEraseScatter: (center: [number, number, number], radiusM: number) => void;
+  onClearScatter: () => void;
+  colorGrade: ColorGradeState;
+  onUpdateColorGrade: (patch: Partial<ColorGradeState>) => void;
+  onApplyColorGradePreset: (preset: ColorGradePreset) => void;
+  onSaveCustomColorGradePreset: () => void;
+  outlinerTags: Record<string, OutlinerColorTag>;
+  onCycleOutlinerTag: (id: string) => void;
+  soloGroup: OutlinerGroupKey | null;
+  onToggleSoloGroup: (group: OutlinerGroupKey) => void;
+  onOpenCommandPalette: () => void;
+  onOpenShadingPie: () => void;
+  onOpenQuickAdd: () => void;
+  onOpenPreflightModal: () => void;
+  onOpenHandoffModal: () => void;
 }
 
 export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
   const { lang, settings, studioMode, cleanCapture, zenMode, playMode } = props;
 
-  const [showOutliner, setShowOutliner] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
-  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'view' | 'render' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'view' | 'render' | 'workspace' | null>(null);
   const [outlinerQuery, setOutlinerQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dockTab, setDockTab] = useState<BottomDockTab>('materials');
@@ -248,9 +320,60 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
   const [matCategory, setMatCategory] = useState<MaterialCategoryId | 'all' | 'favorites' | 'recents'>('all');
   const [dockVisibleLimit, setDockVisibleLimit] = useState(40);
   const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
+  const dragSplitRef = useRef<{
+    kind: 'outliner' | 'inspector' | 'dock';
+    startCoord: number;
+    startSize: number;
+  } | null>(null);
 
+  const showOutliner = props.workspaceLayout.showOutliner;
+  const showInspector = props.workspaceLayout.showInspector;
+  const showDockPanel = props.workspaceLayout.showDock && !zenMode;
   const hideChrome = cleanCapture || playMode;
-  const hideDock = cleanCapture || playMode || zenMode || studioMode === 'walk';
+  const hideDock = cleanCapture || playMode || !showDockPanel || studioMode === 'walk';
+
+  const startSplitterDrag = (
+    kind: 'outliner' | 'inspector' | 'dock',
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const startCoord = kind === 'dock' ? e.clientY : e.clientX;
+    const startSize =
+      kind === 'outliner'
+        ? props.workspaceLayout.outlinerW
+        : kind === 'inspector'
+          ? props.workspaceLayout.inspectorW
+          : props.workspaceLayout.dockH;
+    dragSplitRef.current = { kind, startCoord, startSize };
+  };
+
+  const moveSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragSplitRef.current;
+    if (!drag) return;
+    const isRtl = lang === 'ar';
+    if (drag.kind === 'dock') {
+      const delta = drag.startCoord - e.clientY;
+      props.onUpdateWorkspaceLayout({ dockH: drag.startSize + delta });
+    } else if (drag.kind === 'outliner') {
+      const delta = (e.clientX - drag.startCoord) * (isRtl ? -1 : 1);
+      props.onUpdateWorkspaceLayout({ outlinerW: drag.startSize + delta });
+    } else {
+      const delta = (drag.startCoord - e.clientX) * (isRtl ? -1 : 1);
+      props.onUpdateWorkspaceLayout({ inspectorW: drag.startSize + delta });
+    }
+  };
+
+  const endSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragSplitRef.current) {
+      dragSplitRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const activeMaterial =
     props.materials.find((m) => m.id === props.activeMaterialId) ?? props.materials[0];
@@ -424,9 +547,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
       {/* TOP COMMAND BAR (hidden in Clean Capture & Standalone Play Mode)       */}
       {/* ===================================================================== */}
       {!hideChrome && (
-        <header className="relative z-50 flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2">
+        <header className="relative z-50 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1">
           {/* Start Zone: Brand + File/Edit/View/Render + Undo/Redo/History */}
-          <div className="flex items-center gap-0.5 min-w-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-0.5">
             <button
               type="button"
               onClick={props.onBackToHub}
@@ -465,16 +588,28 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </button>
 
                 {openMenu === menu.id && (
-                  <div className="absolute start-0 top-9 z-110 w-64 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-1 shadow-xl text-xs">
+                  <div className="absolute start-0 top-full mt-1 z-110 w-64 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-1 shadow-xl text-xs">
                     {menu.id === 'file' && (
                       <>
                         <MenuBtn label={t(lang, 'fileBackToHub')} onClick={() => { setOpenMenu(null); props.onBackToHub(); }} />
                         <MenuBtn label={t(lang, 'fileNewProject')} shortcut="GLB/FBX" onClick={() => { setOpenMenu(null); props.onOpenImportModal('glb'); }} />
                         <MenuBtn label={t(lang, 'fileOpenProject')} shortcut=".sadeem" onClick={() => { setOpenMenu(null); props.onOpenImportModal('sadeem'); }} />
-                        <MenuBtn label={t(lang, 'fileSave')} shortcut="Ctrl+S" onClick={() => { setOpenMenu(null); props.onSaveProjectLocal(); }} />
+                        <MenuBtn label={t(lang, 'fileSave')} shortcut={formatOsShortcut('Ctrl+S', props.platformOs)} onClick={() => { setOpenMenu(null); props.onSaveProjectLocal(); }} />
                         <MenuBtn
                           label={lang === 'ar' ? 'إعادة التحميل الذكية (Smart Reload Diff)' : 'Smart Reload / Live Re-Import'}
                           onClick={() => { setOpenMenu(null); props.onOpenSmartReloadModal(); }}
+                        />
+                        <div className="my-1 border-t border-[var(--sadeem-border)]" />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'فحص الجاهزية قبل التصدير (Preflight)' : 'Preflight Health Check'}
+                          accent
+                          onClick={() => { setOpenMenu(null); props.onOpenPreflightModal(); }}
+                        />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'حزمة تسليم Antigravity (Godot 4.8)' : 'Export Antigravity Handoff Pack (Godot 4.8)'}
+                          accent
+                          shortcut="5 JSON"
+                          onClick={() => { setOpenMenu(null); props.onOpenHandoffModal(); }}
                         />
                         <div className="my-1 border-t border-[var(--sadeem-border)]" />
                         <MenuBtn
@@ -483,23 +618,27 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                         />
                         <MenuBtn
                           label={lang === 'ar' ? 'تصدير تطبيق مستقل (.exe Preset)' : 'Export Standalone App (.exe Preset)'}
-                          accent
                           onClick={() => { setOpenMenu(null); props.onOpenStandaloneExportModal(); }}
                         />
                         <MenuBtn
                           label={t(lang, 'fileInspectJson')}
-                          shortcut="v1.1"
+                          shortcut="v1.2"
                           onClick={() => { setOpenMenu(null); props.onOpenJsonModal(); }}
                         />
                       </>
                     )}
                     {menu.id === 'edit' && (
                       <>
-                        <MenuBtn label={t(lang, 'editUndo')} shortcut="Ctrl+Z" disabled={!props.canUndo} onClick={() => { setOpenMenu(null); props.onUndo(); }} />
-                        <MenuBtn label={t(lang, 'editRedo')} shortcut="Ctrl+Y" disabled={!props.canRedo} onClick={() => { setOpenMenu(null); props.onRedo(); }} />
+                        <MenuBtn label={t(lang, 'editUndo')} shortcut={formatOsShortcut('Ctrl+Z', props.platformOs)} disabled={!props.canUndo} onClick={() => { setOpenMenu(null); props.onUndo(); }} />
+                        <MenuBtn label={t(lang, 'editRedo')} shortcut={formatOsShortcut('Ctrl+Y', props.platformOs)} disabled={!props.canRedo} onClick={() => { setOpenMenu(null); props.onRedo(); }} />
                         <MenuBtn
                           label={lang === 'ar' ? `سجل التعديلات (${props.historyCount} خطوة)` : `History Stack (${props.historyCount} steps)`}
                           onClick={() => { setOpenMenu(null); props.onOpenHistoryDrawer(); }}
+                        />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'لوحة الأوامر السريعة' : 'Command Palette'}
+                          shortcut={formatOsShortcut('Ctrl+K', props.platformOs)}
+                          onClick={() => { setOpenMenu(null); props.onOpenCommandPalette(); }}
                         />
                         <div className="my-1 border-t border-[var(--sadeem-border)]" />
                         <MenuBtn label={t(lang, 'editAutoMap')} onClick={() => { setOpenMenu(null); props.onOpenAutoMapModal(); }} />
@@ -508,9 +647,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     )}
                     {menu.id === 'view' && (
                       <>
-                        <MenuBtn label={t(lang, 'viewToggleOutliner')} onClick={() => { setOpenMenu(null); setShowOutliner((v) => !v); }} />
-                        <MenuBtn label={t(lang, 'viewToggleInspector')} onClick={() => { setOpenMenu(null); setShowInspector((v) => !v); }} />
+                        <MenuBtn label={t(lang, 'viewToggleOutliner')} onClick={() => { setOpenMenu(null); props.onUpdateWorkspaceLayout({ showOutliner: !showOutliner }); }} />
+                        <MenuBtn label={t(lang, 'viewToggleInspector')} onClick={() => { setOpenMenu(null); props.onUpdateWorkspaceLayout({ showInspector: !showInspector }); }} />
                         <MenuBtn label={t(lang, 'viewToggleDock')} shortcut="Tab" onClick={() => { setOpenMenu(null); props.onToggleZenMode(); }} />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'قائمة التظليل الدائرية (Shading Pie)' : 'Shading Pie Menu'}
+                          shortcut="Z"
+                          onClick={() => { setOpenMenu(null); props.onOpenShadingPie(); }}
+                        />
                         <MenuBtn
                           label={lang === 'ar' ? 'خريطة المسقط المصغرة (Mini-Map 2D)' : 'Toggle 2D Floor Plan Mini-Map'}
                           onClick={() => { setOpenMenu(null); props.onToggleMiniMap(); }}
@@ -531,6 +675,16 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                           accent
                           onClick={() => { setOpenMenu(null); props.onOpenCaptureVideoModal(); }}
                         />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'طبقات تصحيح الألوان ومقارنة قبل/بعد' : 'Color Grading & Before/After Split'}
+                          accent
+                          onClick={() => {
+                            setOpenMenu(null);
+                            props.onSelectTarget({ kind: 'none' });
+                            props.onUpdateWorkspaceLayout({ showInspector: true });
+                            props.onUpdateColorGrade({ enabled: true, beforeAfterSplit: !props.colorGrade.beforeAfterSplit });
+                          }}
+                        />
                         <MenuBtn label={t(lang, 'renderScreenshot')} shortcut="PNG" onClick={() => { setOpenMenu(null); props.onCapturePng(); }} />
                         <MenuBtn label={t(lang, 'renderPlayTour')} onClick={() => { setOpenMenu(null); props.onToggleTour(); }} />
                         <MenuBtn
@@ -544,14 +698,65 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               </div>
             ))}
 
+            {/* Feature 7: Workspace Preset Switcher Dropdown */}
+            <div className="relative hidden lg:block ms-1" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setOpenMenu((cur) => (cur === 'workspace' ? null : 'workspace'))}
+                className="flex items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-[11px] font-semibold text-[var(--sadeem-text)] hover:border-[#4EB6F2]"
+                title={lang === 'ar' ? 'تبديل مساحة العمل' : 'Switch Workspace Preset'}
+              >
+                <LayoutGrid className="h-3 w-3 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                <span className="max-w-[110px] truncate">
+                  {lang === 'ar'
+                    ? WORKSPACE_PRESETS[props.activeWorkspace].nameAr
+                    : WORKSPACE_PRESETS[props.activeWorkspace].nameEn}
+                </span>
+                <ChevronDown className="h-3 w-3 opacity-60" aria-hidden="true" />
+              </button>
+              {openMenu === 'workspace' && (
+                <div className="absolute start-0 top-full mt-1 z-110 w-56 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-1 shadow-xl text-xs">
+                  {(Object.keys(WORKSPACE_PRESETS) as WorkspacePresetId[]).map((wsId) => {
+                    const def = WORKSPACE_PRESETS[wsId];
+                    const active = props.activeWorkspace === wsId;
+                    return (
+                      <button
+                        key={wsId}
+                        type="button"
+                        onClick={() => {
+                          props.onSelectWorkspace(wsId);
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-start ${
+                          active
+                            ? 'bg-[#4EB6F2] text-[#071A26] font-bold'
+                            : 'text-[var(--sadeem-text)] hover:bg-[var(--sadeem-elevated)]'
+                        }`}
+                      >
+                        <span className="truncate">{lang === 'ar' ? def.nameAr : def.nameEn}</span>
+                      </button>
+                    );
+                  })}
+                  <div className="my-1 border-t border-[var(--sadeem-border)]" />
+                  <MenuBtn
+                    label={lang === 'ar' ? 'إعادة ضبط تخطيط المساحة' : 'Reset Workspace Layout'}
+                    onClick={() => {
+                      props.onResetWorkspaceLayout();
+                      setOpenMenu(null);
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
             {/* Undo / Redo / History Drawer */}
-            <div className="hidden md:flex items-center gap-0.5 ms-0.5">
+            <div className="hidden xl:flex items-center gap-0.5 ms-0.5">
               <button
                 type="button"
                 disabled={!props.canUndo}
                 onClick={props.onUndo}
                 aria-label={t(lang, 'editUndo')}
-                title={`${t(lang, 'editUndo')} (Ctrl+Z)`}
+                title={`${t(lang, 'editUndo')} (${formatOsShortcut('Ctrl+Z', props.platformOs)})`}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)] disabled:opacity-35"
               >
                 <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -561,7 +766,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 disabled={!props.canRedo}
                 onClick={props.onRedo}
                 aria-label={t(lang, 'editRedo')}
-                title={`${t(lang, 'editRedo')} (Ctrl+Y)`}
+                title={`${t(lang, 'editRedo')} (${formatOsShortcut('Ctrl+Y', props.platformOs)})`}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)] disabled:opacity-35"
               >
                 <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -579,7 +784,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           </div>
 
           {/* Center Zone: Primary Mode Switcher + Standalone Play Mode [F5] */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <div
               role="tablist"
               aria-label="Studio Mode"
@@ -635,7 +840,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           </div>
 
           {/* End Zone: 4 Moods, Section, Ruler, MiniMap, Capture, Health Pill, FPS, Settings */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
             {/* Feature 18: 4 Saved Lighting Moods */}
             <div className="hidden lg:flex items-center rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5">
               {(
@@ -738,10 +943,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               title={lang === 'ar' ? 'حارس المضلعات وصحة المشهد' : 'Polycount Guard & Scene Health'}
               className={`hidden xl:flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold ${
                 sceneHealth.status === 'heavy'
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
                   : sceneHealth.status === 'moderate'
-                    ? 'border-[#4EB6F2]/50 bg-[#4EB6F2]/10 text-[#4EB6F2]'
-                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    ? 'border-[#4EB6F2]/50 bg-[#4EB6F2]/15 text-[#026AA2] dark:text-[#4EB6F2]'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
               }`}
             >
               <Activity className="h-3 w-3" aria-hidden="true" />
@@ -760,13 +965,34 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               </span>
             </button>
 
-            {/* Live FPS / VRAM readout (LTR) */}
+            {/* Feature 8: Command Palette Trigger */}
+            <button
+              type="button"
+              onClick={props.onOpenCommandPalette}
+              aria-label={lang === 'ar' ? 'لوحة الأوامر السريعة' : 'Command Palette'}
+              title={
+                lang === 'ar'
+                  ? `لوحة الأوامر السريعة (${formatOsShortcut('Ctrl+K', props.platformOs)})`
+                  : `Command Palette (${formatOsShortcut('Ctrl+K', props.platformOs)})`
+              }
+              className="hidden md:flex items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-[11px] font-semibold text-[var(--sadeem-muted)] hover:border-[#4EB6F2] hover:text-[var(--sadeem-text)]"
+            >
+              <Command className="h-3 w-3 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+              <span dir="ltr" translate="no" className="font-mono-tabular text-[10px]">
+                {formatOsShortcut('Ctrl+K', props.platformOs)}
+              </span>
+            </button>
+
+            {/* Live FPS / VRAM / ECO Idle Throttle readout (LTR) */}
             <div
               dir="ltr"
               translate="no"
               className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--sadeem-muted)]"
             >
               <span className="text-[var(--sadeem-text)]">{props.telemetry.fps} FPS</span>
+              {props.telemetry.idleEcoActive && (
+                <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-bold text-emerald-400">ECO</span>
+              )}
               <span aria-hidden="true">·</span>
               <span>{props.telemetry.vramMb} MB</span>
               {(props.telemetry.adaptiveThrottleLevel ?? 0) > 0 && (
@@ -774,9 +1000,32 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               )}
             </div>
 
+            {/* Feature 12: Quick Theme Cycle (Auto OS / Dark / OLED / Light) */}
             <button
               type="button"
-              onClick={() => setShowOutliner((v) => !v)}
+              onClick={props.onCycleThemeMode}
+              aria-label={lang === 'ar' ? 'تبديل السمة' : 'Cycle Theme Mode'}
+              title={
+                settings.theme === 'auto'
+                  ? lang === 'ar'
+                    ? `سمة تلقائية (${props.osPrefersDark ? 'داكن' : 'فاتح'})`
+                    : `Auto OS (${props.osPrefersDark ? 'Dark' : 'Light'})`
+                  : `Theme: ${settings.theme.toUpperCase()}`
+              }
+              className="hidden sm:flex h-7 w-7 items-center justify-center rounded-md text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+            >
+              {settings.theme === 'auto' ? (
+                <Monitor className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+              ) : props.resolvedTheme === 'light' ? (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => props.onUpdateWorkspaceLayout({ showOutliner: !showOutliner })}
               aria-label={t(lang, 'viewToggleOutliner')}
               className={`flex h-7 w-7 items-center justify-center rounded-md ${
                 showOutliner ? 'text-[var(--sadeem-accent-text)]' : 'text-[var(--sadeem-muted)]'
@@ -786,7 +1035,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             </button>
             <button
               type="button"
-              onClick={() => setShowInspector((v) => !v)}
+              onClick={() => props.onUpdateWorkspaceLayout({ showInspector: !showInspector })}
               aria-label={t(lang, 'viewToggleInspector')}
               className={`flex h-7 w-7 items-center justify-center rounded-md ${
                 showInspector ? 'text-[var(--sadeem-accent-text)]' : 'text-[var(--sadeem-muted)]'
@@ -816,7 +1065,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* LEFT COLLAPSIBLE PANEL — OUTLINER + LEVELS ISOLATION (Feature 16) */}
         {!hideChrome && showOutliner && studioMode !== 'walk' && (
-          <aside className="flex w-56 shrink-0 flex-col border-e border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs">
+          <aside
+            style={{ width: props.workspaceLayout.outlinerW }}
+            className="flex max-w-[26vw] min-w-[175px] shrink-0 flex-col border-e border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs"
+          >
             <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] px-3 py-2">
               <span className="font-bold text-[var(--sadeem-text)]">{t(lang, 'outlinerTitle')}</span>
               {(props.isolatedNodeId || props.isolatedLevelId) && (
@@ -908,6 +1160,23 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-1.5 space-y-2">
+              {props.multiSelectedIds.length >= 2 && (
+                <div className="flex items-center justify-between rounded-md border border-[#35A0E0]/50 bg-[#4EB6F2]/15 px-2 py-1 text-[10px] font-bold text-[var(--sadeem-accent-text)]">
+                  <span>
+                    {lang === 'ar'
+                      ? `تحديد متعدد: ${props.multiSelectedIds.length} عناصر`
+                      : `Multi-Selected: ${props.multiSelectedIds.length}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => props.onMultiSelectIds([])}
+                    className="underline hover:opacity-80"
+                  >
+                    {lang === 'ar' ? 'مسح' : 'Clear'}
+                  </button>
+                </div>
+              )}
+
               {(
                 [
                   { key: 'architecture', title: t(lang, 'groupArchitecture') },
@@ -918,19 +1187,36 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               ).map(({ key, title }) => {
                 const items = filteredNodesByGroup[key];
                 const collapsed = Boolean(collapsedGroups[key]);
+                const isSolo = props.soloGroup === key;
                 return (
                   <div key={key}>
-                    <button
-                      type="button"
-                      onClick={() => toggleGroup(key)}
-                      className="flex w-full items-center justify-between rounded px-1.5 py-1 text-[11px] font-bold text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
-                    >
-                      <span className="truncate">{title}</span>
-                      <span className="flex items-center gap-1 font-mono-tabular">
+                    <div className="flex items-center justify-between gap-1 rounded px-1.5 py-1 text-[11px] font-bold text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(key)}
+                        className="flex min-w-0 flex-1 items-center gap-1 text-start"
+                      >
+                        <span className="truncate">{title}</span>
+                      </button>
+                      <div className="flex items-center gap-1 font-mono-tabular">
+                        <button
+                          type="button"
+                          onClick={() => props.onToggleSoloGroup(key)}
+                          title={lang === 'ar' ? 'عزل المجموعة (Solo)' : 'Solo Group'}
+                          className={`flex h-4 w-4 items-center justify-center rounded text-[9px] font-extrabold ${
+                            isSolo
+                              ? 'bg-[#4EB6F2] text-[#071A26]'
+                              : 'border border-[var(--sadeem-border)] text-[var(--sadeem-muted)] hover:border-[#4EB6F2]'
+                          }`}
+                        >
+                          S
+                        </button>
                         <span>{items.length}</span>
-                        {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
-                      </span>
-                    </button>
+                        <button type="button" onClick={() => toggleGroup(key)} aria-label={title}>
+                          {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+                        </button>
+                      </div>
+                    </div>
 
                     {!collapsed && (
                       <div className="mt-0.5 space-y-0.5">
@@ -938,6 +1224,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                           const selected =
                             props.selectedTarget.kind === 'surface' &&
                             props.selectedTarget.nodeId === node.id;
+                          const tagKey = props.outlinerTags[node.id] ?? 'none';
+                          const tagInfo = OUTLINER_TAG_COLORS[tagKey];
                           return (
                             <div
                               key={node.id}
@@ -947,6 +1235,15 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                   : 'hover:bg-[var(--sadeem-elevated)]'
                               }`}
                             >
+                              <button
+                                type="button"
+                                onClick={() => props.onCycleOutlinerTag(node.id)}
+                                title={lang === 'ar' ? `وسم لوني: ${tagInfo.labelAr}` : `Color Tag: ${tagInfo.labelEn}`}
+                                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--sadeem-border)]"
+                                style={{
+                                  backgroundColor: tagKey === 'none' ? 'transparent' : tagInfo.hex,
+                                }}
+                              />
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1033,36 +1330,60 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                         })}
 
                         {key === 'furniture' &&
-                          props.placedFurniture.map((pf) => (
-                            <div
-                              key={pf.id}
-                              className={`flex items-center gap-1 rounded-md px-1.5 py-1 ${
-                                props.selectedTarget.furnitureId === pf.id
-                                  ? 'bg-[#4EB6F2]/18 text-[var(--sadeem-accent-text)]'
-                                  : 'hover:bg-[var(--sadeem-elevated)]'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  props.onSelectTarget({ kind: 'furniture', furnitureId: pf.id, nodeId: pf.id })
-                                }
-                                className="min-w-0 flex-1 text-start"
+                          props.placedFurniture.map((pf) => {
+                            const isSelected =
+                              props.selectedTarget.furnitureId === pf.id ||
+                              props.multiSelectedIds.includes(pf.id);
+                            const tagKey = props.outlinerTags[pf.id] ?? 'none';
+                            const tagInfo = OUTLINER_TAG_COLORS[tagKey];
+                            return (
+                              <div
+                                key={pf.id}
+                                className={`flex items-center gap-1 rounded-md px-1.5 py-1 ${
+                                  isSelected
+                                    ? 'bg-[#4EB6F2]/18 text-[var(--sadeem-accent-text)]'
+                                    : 'hover:bg-[var(--sadeem-elevated)]'
+                                }`}
                               >
-                                <div className="truncate text-[11px] font-medium">{pf.name}</div>
-                                <div dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
-                                  {compactNumber(pf.triangles)} tris
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => props.onUpdateFurniture(pf.id, { visible: !pf.visible })}
-                                className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)]"
-                              >
-                                {pf.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 opacity-45" />}
-                              </button>
-                            </div>
-                          ))}
+                                <button
+                                  type="button"
+                                  onClick={() => props.onCycleOutlinerTag(pf.id)}
+                                  title={lang === 'ar' ? `وسم لوني: ${tagInfo.labelAr}` : `Color Tag: ${tagInfo.labelEn}`}
+                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--sadeem-border)]"
+                                  style={{
+                                    backgroundColor: tagKey === 'none' ? 'transparent' : tagInfo.hex,
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (e.shiftKey) {
+                                      const next = props.multiSelectedIds.includes(pf.id)
+                                        ? props.multiSelectedIds.filter((x) => x !== pf.id)
+                                        : [...props.multiSelectedIds, pf.id];
+                                      props.onMultiSelectIds(next);
+                                    } else {
+                                      props.onMultiSelectIds([pf.id]);
+                                      props.onSelectTarget({ kind: 'furniture', furnitureId: pf.id, nodeId: pf.id });
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 text-start"
+                                >
+                                  <div className="truncate text-[11px] font-medium">{pf.name}</div>
+                                  <div dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
+                                    {compactNumber(pf.triangles)} tris
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => props.onUpdateFurniture(pf.id, { visible: !pf.visible })}
+                                  className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)]"
+                                >
+                                  {pf.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 opacity-45" />}
+                                </button>
+                              </div>
+                            );
+                          })}
 
                         {key === 'lights_probes' && (
                           <>
@@ -1178,6 +1499,20 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           </aside>
         )}
 
+        {/* Feature 7: Vertical Draggable Splitter (Outliner <-> Viewport) */}
+        {!hideChrome && showOutliner && studioMode !== 'walk' && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title={lang === 'ar' ? 'اسحب لتغيير العرض · نقرتين للطي' : 'Drag to resize · Double-click to collapse'}
+            onPointerDown={(e) => startSplitterDrag('outliner', e)}
+            onPointerMove={moveSplitterDrag}
+            onPointerUp={endSplitterDrag}
+            onDoubleClick={() => props.onUpdateWorkspaceLayout({ showOutliner: false })}
+            className="sadeem-splitter-v"
+          />
+        )}
+
         {/* CENTER INTERACTIVE 3D VIEWPORT */}
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <Viewport3D
@@ -1246,6 +1581,26 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             onGamepadStateChange={props.onGamepadStateChange}
             onTelemetry={props.onTelemetry}
             onDiagnosticError={props.onDiagnosticError}
+            shading={props.shading}
+            localViewActive={props.localViewActive}
+            onExitLocalView={props.onExitLocalView}
+            orbitAroundSelection={settings.orbitAroundSelection}
+            trackpadMode={settings.trackpadMode}
+            selectionTool={props.selectionTool}
+            onSelectionToolChange={props.onSelectionToolChange}
+            multiSelectedIds={props.multiSelectedIds}
+            onMultiSelectIds={props.onMultiSelectIds}
+            modalTransform={props.modalTransform}
+            scatterConfig={props.scatterConfig}
+            scatterInstances={props.scatterInstances}
+            onAddScatterBatch={props.onAddScatterBatch}
+            onEraseScatter={props.onEraseScatter}
+            colorGrade={props.colorGrade}
+            onUpdateColorGrade={props.onUpdateColorGrade}
+            idleThrottleSec={settings.idleThrottleSec}
+            onOpenShadingPie={props.onOpenShadingPie}
+            onOpenQuickAdd={props.onOpenQuickAdd}
+            platformOs={props.platformOs}
           />
 
           {/* Feature 25: Floating Interactive 2D Mini-Map (Studio mode, bottom-right, z-50) */}
@@ -1266,9 +1621,26 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           )}
         </main>
 
+        {/* Feature 7: Vertical Draggable Splitter (Viewport <-> Inspector) */}
+        {!hideChrome && showInspector && studioMode !== 'walk' && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title={lang === 'ar' ? 'اسحب لتغيير العرض · نقرتين للطي' : 'Drag to resize · Double-click to collapse'}
+            onPointerDown={(e) => startSplitterDrag('inspector', e)}
+            onPointerMove={moveSplitterDrag}
+            onPointerUp={endSplitterDrag}
+            onDoubleClick={() => props.onUpdateWorkspaceLayout({ showInspector: false })}
+            className="sadeem-splitter-v"
+          />
+        )}
+
         {/* RIGHT COLLAPSIBLE PANEL — CONTEXT-AWARE INSPECTOR */}
         {!hideChrome && showInspector && studioMode !== 'walk' && (
-          <aside className="flex w-[280px] shrink-0 flex-col border-s border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs">
+          <aside
+            style={{ width: props.workspaceLayout.inspectorW }}
+            className="flex max-w-[26vw] min-w-[220px] shrink-0 flex-col border-s border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs"
+          >
             <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] px-3 py-2">
               <span className="font-bold text-[var(--sadeem-text)]">
                 {selectedFurniture
@@ -1301,6 +1673,77 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
+              {/* Feature 9: Multi-Select Align & Distribute Bar */}
+              {props.multiSelectedIds.length >= 2 && (
+                <div className="space-y-2 rounded-lg border border-[#35A0E0]/50 bg-[#4EB6F2]/10 p-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[var(--sadeem-accent-text)]">
+                    <span>
+                      {lang === 'ar'
+                        ? `محاذاة وتوزيع (${props.multiSelectedIds.length})`
+                        : `Align & Distribute (${props.multiSelectedIds.length})`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1" dir="ltr">
+                    <button
+                      type="button"
+                      onClick={() => props.onAlignSelected('left')}
+                      title="Align Left X"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                    >
+                      <AlignStartHorizontal className="h-3 w-3" />
+                      <span>Left</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onAlignSelected('center_x')}
+                      title="Center X"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                    >
+                      <AlignCenterHorizontal className="h-3 w-3" />
+                      <span>Mid X</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onAlignSelected('right')}
+                      title="Align Right X"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                    >
+                      <AlignEndHorizontal className="h-3 w-3" />
+                      <span>Right</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onAlignSelected('center_z')}
+                      title="Center Z"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                    >
+                      <AlignCenterHorizontal className="h-3 w-3 rotate-90" />
+                      <span>Mid Z</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={props.multiSelectedIds.length < 3}
+                      onClick={() => props.onDistributeSelected('x')}
+                      title="Distribute Evenly X (3+ items)"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2] disabled:opacity-40"
+                    >
+                      <AlignHorizontalDistributeCenter className="h-3 w-3" />
+                      <span>Dist X</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={props.multiSelectedIds.length < 3}
+                      onClick={() => props.onDistributeSelected('z')}
+                      title="Distribute Evenly Z (3+ items)"
+                      className="flex items-center justify-center gap-1 rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 text-[10px] font-semibold hover:border-[#4EB6F2] disabled:opacity-40"
+                    >
+                      <AlignVerticalDistributeCenter className="h-3 w-3" />
+                      <span>Dist Z</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* CASE 1: PLACED FURNITURE + LINEAR ARRAY COPY (Feature 17) */}
               {selectedFurniture ? (
                 <div className="space-y-3.5">
@@ -2240,7 +2683,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     </div>
                   </div>
 
-                  {/* HDRI & Color Grading */}
+                  {/* HDRI & Base Exposure */}
                   <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3" dir="ltr">
                     <select
                       value={props.environment.hdriId}
@@ -2262,6 +2705,183 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       display={(v) => v.toFixed(2)}
                       onChange={(v) => props.onUpdateEnvironment({ exposure: v })}
                     />
+                  </div>
+
+                  {/* Feature 6: Adobe Color Grading Adjustment Layers & Before/After Split */}
+                  <div className="space-y-2.5 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1 text-[11px] font-bold">
+                        <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" />
+                        <span>{lang === 'ar' ? 'تصحيح الألوان (Color Grading)' : 'Color Grading Layers'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => props.onUpdateColorGrade({ enabled: !props.colorGrade.enabled })}
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          props.colorGrade.enabled
+                            ? 'bg-[#4EB6F2] text-[#071A26]'
+                            : 'border border-[var(--sadeem-border)] text-[var(--sadeem-muted)]'
+                        }`}
+                      >
+                        {props.colorGrade.enabled
+                          ? lang === 'ar'
+                            ? 'مفعّل'
+                            : 'Active'
+                          : lang === 'ar'
+                            ? 'معطّل'
+                            : 'Off'}
+                      </button>
+                    </div>
+
+                    {/* LUT / Grading Presets */}
+                    <div className="flex flex-wrap gap-1">
+                      {[...COLOR_GRADE_PRESETS, ...props.colorGrade.customPresets].map((preset) => {
+                        const active = props.colorGrade.presetId === preset.id && props.colorGrade.enabled;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => props.onApplyColorGradePreset(preset)}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                              active
+                                ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                                : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-[var(--sadeem-text)] hover:border-[#4EB6F2]'
+                            }`}
+                          >
+                            {lang === 'ar' ? preset.nameAr : preset.nameEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Before/After Split & Save Custom Preset */}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateColorGrade({
+                            enabled: true,
+                            beforeAfterSplit: !props.colorGrade.beforeAfterSplit,
+                          })
+                        }
+                        className={`flex flex-1 items-center justify-center gap-1 rounded-md border py-1 text-[10px] font-bold ${
+                          props.colorGrade.beforeAfterSplit
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] hover:border-[#4EB6F2]'
+                        }`}
+                      >
+                        <Columns2 className="h-3 w-3" />
+                        <span>{lang === 'ar' ? 'مقارنة قبل / بعد' : 'Before / After'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={props.onSaveCustomColorGradePreset}
+                        className="rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                        title={lang === 'ar' ? 'حفظ كإعداد مخصص' : 'Save Custom Preset'}
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateColorGrade({
+                            ...DEFAULT_COLOR_GRADE,
+                            customPresets: props.colorGrade.customPresets,
+                            enabled: props.colorGrade.enabled,
+                          })
+                        }
+                        className="rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1 text-[10px] font-semibold hover:border-[#4EB6F2]"
+                        title={lang === 'ar' ? 'إعادة ضبط' : 'Reset'}
+                      >
+                        <RotateCcw className="h-3 w-3 text-[var(--sadeem-muted)]" />
+                      </button>
+                    </div>
+
+                    {props.colorGrade.enabled && (
+                      <div className="space-y-1.5 pt-1" dir="ltr">
+                        <SliderRow
+                          label="Exposure"
+                          value={props.colorGrade.exposure}
+                          min={-0.6}
+                          max={0.6}
+                          step={0.02}
+                          display={(v) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2))}
+                          onChange={(v) => props.onUpdateColorGrade({ exposure: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Contrast"
+                          value={props.colorGrade.contrast}
+                          min={-40}
+                          max={40}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ contrast: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Highlights"
+                          value={props.colorGrade.highlights}
+                          min={-40}
+                          max={40}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ highlights: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Shadows"
+                          value={props.colorGrade.shadows}
+                          min={-40}
+                          max={40}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ shadows: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Clarity"
+                          value={props.colorGrade.clarity}
+                          min={-30}
+                          max={40}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ clarity: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="White Balance"
+                          value={props.colorGrade.whiteBalance}
+                          min={-40}
+                          max={40}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ whiteBalance: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Tint"
+                          value={props.colorGrade.tint}
+                          min={-30}
+                          max={30}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ tint: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Saturation"
+                          value={props.colorGrade.saturation}
+                          min={-50}
+                          max={50}
+                          step={2}
+                          display={(v) => `${v > 0 ? '+' : ''}${v}`}
+                          onChange={(v) => props.onUpdateColorGrade({ saturation: v, presetId: 'custom' })}
+                        />
+                        <SliderRow
+                          label="Vignette"
+                          value={props.colorGrade.vignette}
+                          min={0}
+                          max={60}
+                          step={2}
+                          display={(v) => `${v}%`}
+                          onChange={(v) => props.onUpdateColorGrade({ vignette: v, presetId: 'custom' })}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Design Variants */}
@@ -2288,6 +2908,20 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           </aside>
         )}
       </div>
+
+      {/* Feature 7: Horizontal Draggable Splitter (Viewport <-> Bottom Dock) */}
+      {!hideChrome && !hideDock && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title={lang === 'ar' ? 'اسحب لتغيير ارتفاع الشريط · نقرتين للطي' : 'Drag to resize dock · Double-click to collapse'}
+          onPointerDown={(e) => startSplitterDrag('dock', e)}
+          onPointerMove={moveSplitterDrag}
+          onPointerUp={endSplitterDrag}
+          onDoubleClick={() => props.onUpdateWorkspaceLayout({ showDock: false })}
+          className="sadeem-splitter-h"
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* BOTTOM COLLAPSIBLE ASSET DOCK (z-40)                                   */}
@@ -2357,12 +2991,13 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </>
               )}
 
-              {/* Feature 19/23/24: Furnish Sub-Tabs (Furniture | Lights | Audio | Hotspots) */}
+              {/* Feature 19/23/24 + Phase 3 Feature 4: Furnish Sub-Tabs (Furniture | Scatter | Lights | Audio | Hotspots) */}
               {!hideDock && dockTab === 'furniture' && (
-                <div className="flex items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5 text-[11px]">
                   {(
                     [
                       { id: 'furniture', icon: Armchair, ar: 'الأثاث', en: 'Furniture' },
+                      { id: 'scatter', icon: Leaf, ar: 'فرشاة النثر', en: 'Scatter Brush' },
                       { id: 'lights', icon: Lightbulb, ar: 'الإضاءة', en: 'Lights' },
                       { id: 'audio', icon: Volume2, ar: 'الصوت المكاني', en: 'Audio' },
                       { id: 'hotspots', icon: MapPin, ar: 'نقاط المعلومات', en: 'Hotspots' },
@@ -2378,7 +3013,12 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       <button
                         key={st.id}
                         type="button"
-                        onClick={() => setFurnishSubTab(st.id)}
+                        onClick={() => {
+                          setFurnishSubTab(st.id);
+                          if (st.id !== 'scatter' && props.scatterConfig.active) {
+                            props.onUpdateScatterConfig({ active: false });
+                          }
+                        }}
                         className={`flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
                           furnishSubTab === st.id
                             ? 'bg-[#4EB6F2] text-[#071A26]'
@@ -2395,7 +3035,13 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
 
               <button
                 type="button"
-                onClick={props.onToggleZenMode}
+                onClick={() => {
+                  if (!props.workspaceLayout.showDock) {
+                    props.onUpdateWorkspaceLayout({ showDock: true });
+                  } else {
+                    props.onToggleZenMode();
+                  }
+                }}
                 aria-label={t(lang, 'viewToggleDock')}
                 className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)]"
               >
@@ -2406,7 +3052,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
           </div>
 
           {!hideDock && (
-            <div className="h-[164px] overflow-hidden">
+            <div style={{ height: Math.max(148, Math.min(280, props.workspaceLayout.dockH - 36)) }} className="overflow-hidden">
               {/* TAB 1: PBR MATERIALS */}
               {dockTab === 'materials' && (
                 <div className="flex h-full">
@@ -2615,6 +3261,134 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       </div>
                     </button>
                   ))}
+                </div>
+              )}
+
+              {/* Feature 4: Foliage & Prop Scatter Brush (InstancedMesh / MultiMeshInstance3D) */}
+              {dockTab === 'furniture' && furnishSubTab === 'scatter' && (
+                <div className="flex h-full items-stretch gap-3 overflow-x-auto p-2.5">
+                  <div className="flex w-60 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextActive = !props.scatterConfig.active;
+                          props.onUpdateScatterConfig({ active: nextActive, eraseMode: false });
+                          if (nextActive && studioMode !== 'furnish') props.onStudioModeChange('furnish');
+                        }}
+                        className={`flex flex-1 items-center justify-center gap-1 rounded-md py-1 font-bold ${
+                          props.scatterConfig.active && !props.scatterConfig.eraseMode
+                            ? 'bg-[#4EB6F2] text-[#071A26]'
+                            : 'border border-[var(--sadeem-border)] text-[var(--sadeem-text)] hover:border-[#4EB6F2]'
+                        }`}
+                      >
+                        <Leaf className="h-3.5 w-3.5" />
+                        <span>{props.scatterConfig.active && !props.scatterConfig.eraseMode ? (lang === 'ar' ? 'الفرشاة نشطة' : 'Brush Active') : lang === 'ar' ? 'تفعيل الفرشاة' : 'Paint Scatter'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateScatterConfig({
+                            active: true,
+                            eraseMode: !props.scatterConfig.eraseMode,
+                          })
+                        }
+                        title={lang === 'ar' ? 'ممحاة النثر (أو Alt+سحب)' : 'Eraser (or Alt+Drag)'}
+                        className={`flex h-7 w-8 items-center justify-center rounded-md border ${
+                          props.scatterConfig.active && props.scatterConfig.eraseMode
+                            ? 'border-rose-400 bg-rose-500/20 text-rose-300'
+                            : 'border-[var(--sadeem-border)] text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
+                        }`}
+                      >
+                        <Eraser className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1" dir="ltr">
+                      <label className="space-y-0.5">
+                        <span className="flex justify-between text-[10px] text-[var(--sadeem-muted)]">
+                          <span>Radius</span>
+                          <span className="font-mono-tabular">{props.scatterConfig.radiusM.toFixed(1)}m</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.3}
+                          max={2.5}
+                          step={0.1}
+                          value={props.scatterConfig.radiusM}
+                          onChange={(e) => props.onUpdateScatterConfig({ radiusM: parseFloat(e.target.value) })}
+                          className="sadeem-range w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="flex justify-between text-[10px] text-[var(--sadeem-muted)]">
+                          <span>Density</span>
+                          <span className="font-mono-tabular">{props.scatterConfig.density}</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={10}
+                          step={1}
+                          value={props.scatterConfig.density}
+                          onChange={(e) => props.onUpdateScatterConfig({ density: parseInt(e.target.value, 10) })}
+                          className="sadeem-range w-full"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1 text-[10px] text-[var(--sadeem-muted)]">
+                      <span dir="ltr" className="font-mono-tabular">
+                        {props.scatterInstances.length} inst · MultiMesh3D
+                      </span>
+                      {props.scatterInstances.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={props.onClearScatter}
+                          className="font-semibold text-[var(--sadeem-danger)] hover:underline"
+                        >
+                          {lang === 'ar' ? 'مسح الكل' : 'Clear'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {SCATTER_ASSETS.map((asset) => {
+                    const active = props.scatterConfig.assetId === asset.id;
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => {
+                          props.onUpdateScatterConfig({ assetId: asset.id, active: true, eraseMode: false });
+                          if (studioMode !== 'furnish') props.onStudioModeChange('furnish');
+                        }}
+                        className={`flex w-40 shrink-0 flex-col justify-between rounded-xl border p-2.5 text-start ${
+                          active
+                            ? 'border-[#35A0E0] bg-[#4EB6F2]/15'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)] hover:border-[#4EB6F2]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span
+                            className="h-5 w-5 rounded-full border border-white/25"
+                            style={{ backgroundColor: asset.color }}
+                          />
+                          <span dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
+                            {asset.trisPerInstance} tris
+                          </span>
+                        </div>
+                        <div>
+                          <div className="truncate text-xs font-bold">
+                            {lang === 'ar' ? asset.nameAr : asset.nameEn}
+                          </div>
+                          <div className="text-[10px] text-[var(--sadeem-muted)]">
+                            {lang === 'ar' ? 'اسحب على الأرض للنثر' : 'Drag on floor to scatter'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 

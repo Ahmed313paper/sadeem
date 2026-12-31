@@ -23,7 +23,9 @@ import {
   LangCode,
   MaterialCategoryId,
   PBRMaterialItem,
+  PlatformOs,
   ProjectSummary,
+  ResolvedThemeMode,
   SettingsSubPage,
   UpdateCheckResult,
 } from '../types/sadeem';
@@ -63,6 +65,10 @@ interface ProjectHubProps {
   onCheckUpdates: () => void;
   onRequestClearCache: () => void;
   onNotify: (msg: string) => void;
+  resolvedTheme?: ResolvedThemeMode;
+  osPrefersDark?: boolean;
+  effectivePlatform?: PlatformOs;
+  onPurgeUnusedCache?: () => void;
 }
 
 export const ProjectHub: React.FC<ProjectHubProps> = ({
@@ -88,6 +94,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onCheckUpdates,
   onRequestClearCache,
   onNotify,
+  resolvedTheme,
+  osPrefersDark,
+  effectivePlatform,
+  onPurgeUnusedCache,
 }) => {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [infoProject, setInfoProject] = useState<ProjectSummary | null>(null);
@@ -616,6 +626,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             onCheckUpdates={onCheckUpdates}
             onRequestClearCache={onRequestClearCache}
             onNotify={onNotify}
+            resolvedTheme={resolvedTheme}
+            osPrefersDark={osPrefersDark}
+            effectivePlatform={effectivePlatform}
+            onPurgeUnusedCache={onPurgeUnusedCache}
           />
         )}
 

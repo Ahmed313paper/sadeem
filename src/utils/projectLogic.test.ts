@@ -32,6 +32,23 @@ import {
   kelvinToHex,
   swapInputBindings,
 } from './phase2Logic';
+import {
+  alignSelectedItems,
+  buildAntigravityBundleJson,
+  buildColorGradeCssFilter,
+  COLOR_GRADE_PRESETS,
+  computeModalTransformResult,
+  computeSmartAlignmentGuides,
+  DEFAULT_COLOR_GRADE,
+  DEFAULT_SCATTER_CONFIG,
+  distributeSelectedItems,
+  eraseScatterInRadius,
+  formatOsShortcut,
+  generateScatterBatch,
+  runPreflightCheck,
+  validateArabicSafePath,
+  WORKSPACE_PRESETS,
+} from './phase3Logic';
 import { DEFAULT_MATERIALS } from '../data/materials';
 import {
   INITIAL_AUDIO_EMITTERS,
@@ -187,7 +204,7 @@ test('Polycount analyzer, Scene Health & unit formatting return accurate worksta
   assert.ok(health.criticalNodes.some((n) => n.id === 'Door-111'));
 });
 
-test('buildSadeemProjectJson emits exact non-destructive v1.1 schema with all Phase 2 sections', () => {
+test('buildSadeemProjectJson emits exact non-destructive v1.2 schema with all Phase 2 & 3 sections', () => {
   const doc = buildSadeemProjectJson({
     project: INITIAL_PROJECTS[0],
     overrides: [],
@@ -202,8 +219,9 @@ test('buildSadeemProjectJson emits exact non-destructive v1.1 schema with all Ph
     droneTour: INITIAL_DRONE_TOUR,
     variants: INITIAL_DESIGN_VARIANTS,
     sectionBox: { enabled: true, min: [-5, -1, -5], max: [5, 4, 5] },
+    outlinerTags: { architecture: 'sky' },
   });
-  assert.equal(doc.schema_version, '1.1');
+  assert.equal(doc.schema_version, '1.2');
   assert.equal(doc.app, 'com.mirva.sadeem');
   assert.equal(doc.levels.length, 4);
   assert.equal(doc.doors.length, 2);
@@ -212,6 +230,8 @@ test('buildSadeemProjectJson emits exact non-destructive v1.1 schema with all Ph
   assert.equal(doc.hotspots.length, 3);
   assert.equal(doc.environment.sun_path.city, 'Baghdad');
   assert.equal(doc.drone_tour.keyframes.length, 4);
+  assert.equal(doc.ui_prefs.theme_mode, 'auto');
+  assert.equal(doc.outliner_tags.architecture, 'sky');
 });
 
 test('Phase 2 Solar Sun Path, Kelvin-to-Hex, and WCAG contrast computation work accurately', () => {
@@ -298,3 +318,161 @@ test('Phase 2 Smart Reload Diff, Input Conflict Swap, Adaptive FPS Guard, and Es
     'toggle_play_pause',
   );
 });
+
+test('Phase 3 OS shortcuts, Blender Modal Numeric Transform, and Color Grade filter compiler', () => {
+  assert.equal(formatOsShortcut('Ctrl+K', 'macos'), '⌘+K');
+  assert.equal(formatOsShortcut('Ctrl+K', 'windows'), 'Ctrl+K');
+  assert.equal(formatOsShortcut('Alt+Drag', 'macos'), '⌥+Drag');
+
+  const moved = computeModalTransformResult({
+    active: true,
+    mode: 'translate',
+    axisLock: 'x',
+    typedBuffer: '1.25',
+    targetKind: 'furniture',
+    targetId: 'f1',
+    originPos: [1, 0, 2],
+    originRotDeg: [0, 0, 0],
+    originScale: [1, 1, 1],
+  });
+  assert.deepEqual(moved.position, [2.25, 0, 2]);
+
+  const rotated = computeModalTransformResult({
+    active: true,
+    mode: 'rotate',
+    axisLock: 'free',
+    typedBuffer: '45',
+    targetKind: 'furniture',
+    targetId: 'f1',
+    originPos: [0, 0, 0],
+    originRotDeg: [0, 15, 0],
+    originScale: [1, 1, 1],
+  });
+  assert.equal(rotated.rotationDeg[1], 60);
+
+  const css = buildColorGradeCssFilter({
+    ...DEFAULT_COLOR_GRADE,
+    ...COLOR_GRADE_PRESETS[2],
+    enabled: true,
+  });
+  assert.ok(css.includes('brightness(') && css.includes('sepia('));
+});
+
+test('Phase 3 Smart Alignment Guides, Align/Distribute, Scatter Brush, UTF-8 Arabic paths, Preflight & Antigravity Pack', () => {
+  const mkItem = (id: string, x: number, z: number): PlacedFurnitureItem => ({
+    id,
+    catalogId: 'glb:chair',
+    name: id,
+    position: [x, 0, z],
+    rotationDeg: [0, 0, 0],
+    scale: [1, 1, 1],
+    snapToSurface: true,
+    collisionEnabled: true,
+    triangles: 4000,
+    visible: true,
+    locked: false,
+  });
+  const a = mkItem('a', 0, 1);
+  const b = mkItem('b', 1.5, 1);
+  const c = mkItem('c', 3.0, 1);
+  const guides = computeSmartAlignmentGuides(b, [a, c]);
+  assert.ok(guides.some((g) => g.kind === 'equal_spacing'), 'Should detect equal spacing across 3 collinear items');
+
+  const aligned = alignSelectedItems([mkItem('x1', 0, 1), mkItem('x2', 4, 2)], ['x1', 'x2'], 'center_x');
+  assert.equal(aligned[0].position[0], 2);
+  assert.equal(aligned[1].position[0], 2);
+
+  const dist = distributeSelectedItems([mkItem('d1', 0, 0), mkItem('d2', 0.4, 0), mkItem('d3', 4, 0)], ['d1', 'd2', 'd3'], 'x');
+  assert.equal(dist[1].position[0], 2);
+
+  const batch = generateScatterBatch([1, 0, 1], [0, 1, 0], { ...DEFAULT_SCATTER_CONFIG, active: true, density: 5 }, 1);
+  assert.equal(batch.length, 5);
+  const erased = eraseScatterInRadius(batch, [1, 0, 1], 5);
+  assert.equal(erased.length, 0);
+
+  const pathRes = validateArabicSafePath('E:\\sadeem\\فيلا_الروائي\\project.sadeem');
+  assert.equal(pathRes.valid, true);
+  assert.equal(pathRes.hasArabic, true);
+
+  const issues = runPreflightCheck({
+    project: INITIAL_PROJECTS[0],
+    sceneNodes: VILLA_INITIAL_NODES,
+    placedFurniture: [],
+    overrideCount: 0,
+    scatterCount: 0,
+    vramBudgetGb: 4,
+    libraryPath: 'E:\\sadeem\\فيلا_الروائي',
+    hasUnsavedChanges: true,
+  });
+  assert.ok(issues.some((i) => i.severity === 'warning'));
+  assert.ok(issues.some((i) => i.id === 'pf_utf8_path' && i.severity === 'ok'));
+
+  const projDoc = buildSadeemProjectJson({
+    project: INITIAL_PROJECTS[0],
+    overrides: [],
+    placedFurniture: [],
+    environment: sampleEnv,
+    cameras: INITIAL_CAMERAS,
+    variants: INITIAL_DESIGN_VARIANTS,
+    sectionBox: { enabled: false, min: [-5, -1, -5], max: [5, 4, 5] },
+    scatterInstances: batch,
+  });
+  const bundle = buildAntigravityBundleJson({
+    settings: {
+      qualityPreset: 'balanced',
+      ssao: true,
+      glow: true,
+      fxaa: true,
+      shadowMapRes: 1024,
+      fpsCap: 60,
+      renderScale: 100,
+      adaptiveFpsGuard: true,
+      adaptiveFpsTarget: 30,
+      vramBudgetGb: 4,
+      textureCap: '1k_safe',
+      idleThrottleSec: 10,
+      graphicsBackend: 'auto',
+      defaultNavMode: 'revit',
+      mouseSensitivity: 1,
+      zoomSpeed: 1,
+      invertY: false,
+      eyeHeightM: 1.65,
+      orbitAroundSelection: true,
+      trackpadMode: false,
+      platformOverride: 'auto',
+      inputBindings: DEFAULT_INPUT_BINDINGS,
+      libraryPath: 'E:\\sadeem\\فيلا_الروائي',
+      screenshotPath: 'E:\\sadeem\\renders',
+      autoSaveIntervalMin: 2,
+      nativeFileDialogs: true,
+      fileAssociationSadeem: true,
+      desktopNotifications: true,
+      portableMode: false,
+      audioMasterMute: false,
+      volFootsteps: 70,
+      volAmbient: 60,
+      volPoolWater: 65,
+      volDoors: 75,
+      volUiClicks: 40,
+      lang: 'ar',
+      theme: 'auto',
+      units: 'm',
+      uiScalePct: 100,
+      textScalePct: 100,
+      geminiApiKey: '',
+      autoCheckUpdates: true,
+    },
+    activeWorkspace: 'paint_materials',
+    workspaceLayouts: {
+      paint_materials: WORKSPACE_PRESETS.paint_materials.layout,
+      furnish_stage: WORKSPACE_PRESETS.furnish_stage.layout,
+      arch_review: WORKSPACE_PRESETS.arch_review.layout,
+      render_capture: WORKSPACE_PRESETS.render_capture.layout,
+    },
+    projectJson: projDoc,
+  });
+  assert.equal(Object.keys(bundle.files).length, 5);
+  assert.equal(bundle.files['project.sadeem'].schema_version, '1.2');
+  assert.equal(bundle.files['project.sadeem'].scatter_groups[0].godot_node, 'MultiMeshInstance3D');
+});
+

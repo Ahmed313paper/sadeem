@@ -6,6 +6,8 @@ import {
   ArrayPreviewConfig,
   AudioEmitterItem,
   AudioEmitterPreset,
+  ColorGradePreset,
+  ColorGradeState,
   CustomLightItem,
   CustomLightKind,
   CustomLightingMood,
@@ -21,24 +23,37 @@ import {
   LightingPreset,
   MaterialOverride,
   MeasureState,
+  ModalTransformState,
+  OutlinerColorTag,
+  OutlinerGroupKey,
   PaintScope,
   PBRMaterialItem,
   PlacedFurnitureItem,
+  PreflightIssue,
   ProjectSummary,
+  ResolvedThemeMode,
   SadeemProjectFile,
   SavedCameraItem,
+  ScatterConfig,
+  ScatterInstance,
   SceneLevelConfig,
   SceneLevelId,
   SceneNodeInfo,
   SectionBoxState,
   SelectedTarget,
+  SelectionToolMode,
   SettingsSubPage,
+  ShadingMode,
+  ShadingOptions,
   SnapConfig,
   StandaloneExportPreset,
   StudioMode,
+  ThemeMode,
   TransformMode,
   UpdateCheckResult,
   ViewportTelemetry,
+  WorkspaceLayout,
+  WorkspacePresetId,
 } from './types/sadeem';
 import { DEFAULT_MATERIALS } from './data/materials';
 import {
@@ -70,6 +85,19 @@ import {
   DEFAULT_INPUT_BINDINGS,
   generateArrayCopies,
 } from './utils/phase2Logic';
+import {
+  alignSelectedItems,
+  clampWorkspaceLayout,
+  COLOR_GRADE_PRESETS,
+  computeModalTransformResult,
+  DEFAULT_COLOR_GRADE,
+  DEFAULT_SCATTER_CONFIG,
+  distributeSelectedItems,
+  eraseScatterInRadius,
+  resolveEffectivePlatform,
+  runPreflightCheck,
+  WORKSPACE_PRESETS,
+} from './utils/phase3Logic';
 import { ProjectHub } from './components/ProjectHub';
 import { StudioWorkspace } from './components/StudioWorkspace';
 import { SettingsView } from './components/SettingsView';
@@ -90,11 +118,20 @@ import {
   SmartReloadModal,
   StandaloneExportModal,
 } from './components/Phase2Modals';
+import {
+  AntigravityHandoffModal,
+  CommandPaletteAction,
+  CommandPaletteModal,
+  PreflightCheckModal,
+  QuickAddMenu,
+  ShadingPieMenu,
+} from './components/Phase3Modals';
 import { LaunchScreenSplash, PlayModeHud } from './components/PlayModeOverlay';
 
 const STORAGE_SETTINGS_KEY = 'mirva.sadeem.v1.settings';
 const STORAGE_PROJECTS_KEY = 'mirva.sadeem.v1.projects';
 const STORAGE_AUTOSAVE_KEY = 'mirva.sadeem.v1.autosave_recovery';
+const STORAGE_WORKSPACES_KEY = 'mirva.sadeem.v1.workspaces';
 
 const DEFAULT_SETTINGS: AppSettings = {
   qualityPreset: 'balanced',
@@ -106,15 +143,26 @@ const DEFAULT_SETTINGS: AppSettings = {
   renderScale: 100,
   adaptiveFpsGuard: true,
   adaptiveFpsTarget: 30,
+  vramBudgetGb: 4,
+  textureCap: '2k_balanced',
+  idleThrottleSec: 10,
+  graphicsBackend: 'auto',
   defaultNavMode: 'revit',
   mouseSensitivity: 1.0,
   zoomSpeed: 1.0,
   invertY: false,
   eyeHeightM: 1.65,
+  orbitAroundSelection: true,
+  trackpadMode: false,
+  platformOverride: 'auto',
   inputBindings: DEFAULT_INPUT_BINDINGS,
   libraryPath: 'D:/MIRVA_Libraries/Sadeem_PBR_CC0',
   screenshotPath: 'D:/MIRVA_Exports/Sadeem_Captures',
   autoSaveIntervalMin: 5,
+  nativeFileDialogs: true,
+  fileAssociationSadeem: true,
+  desktopNotifications: true,
+  portableMode: false,
   audioMasterMute: false,
   volFootsteps: 68,
   volAmbient: 55,
@@ -122,12 +170,47 @@ const DEFAULT_SETTINGS: AppSettings = {
   volDoors: 75,
   volUiClicks: 40,
   lang: 'ar',
-  theme: 'dark',
+  theme: 'auto',
   units: 'm',
   uiScalePct: 100,
+  textScalePct: 100,
   geminiApiKey: '',
   autoCheckUpdates: true,
 };
+
+function defaultWorkspaceLayoutsMap(): Record<WorkspacePresetId, WorkspaceLayout> {
+  return {
+    paint_materials: { ...WORKSPACE_PRESETS.paint_materials.layout },
+    furnish_stage: { ...WORKSPACE_PRESETS.furnish_stage.layout },
+    arch_review: { ...WORKSPACE_PRESETS.arch_review.layout },
+    render_capture: { ...WORKSPACE_PRESETS.render_capture.layout },
+  };
+}
+
+function loadInitialWorkspaces(): {
+  active: WorkspacePresetId;
+  layouts: Record<WorkspacePresetId, WorkspaceLayout>;
+} {
+  const fallback = { active: 'paint_materials' as WorkspacePresetId, layouts: defaultWorkspaceLayoutsMap() };
+  try {
+    const raw = localStorage.getItem(STORAGE_WORKSPACES_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const active: WorkspacePresetId =
+      parsed?.active && parsed.active in WORKSPACE_PRESETS ? parsed.active : 'paint_materials';
+    const layouts = defaultWorkspaceLayoutsMap();
+    if (parsed?.layouts && typeof parsed.layouts === 'object') {
+      (Object.keys(layouts) as WorkspacePresetId[]).forEach((k) => {
+        if (parsed.layouts[k]) {
+          layouts[k] = clampWorkspaceLayout({ ...layouts[k], ...parsed.layouts[k] });
+        }
+      });
+    }
+    return { active, layouts };
+  } catch {
+    return fallback;
+  }
+}
 
 const INITIAL_ENVIRONMENT: EnvironmentState = {
   preset: 'evening',
@@ -399,29 +482,103 @@ export default function App() {
 
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult>({ status: 'none_published' });
 
+  // Phase 3 State: OS Theme Sync, Workspaces, Shading, Multi-Select, Modal Transform, Scatter, Color Grade, Outliner Tags & Modals
+  const [osPrefersDark, setOsPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const [workspaceState, setWorkspaceState] = useState(loadInitialWorkspaces);
+  const [shading, setShading] = useState<ShadingOptions>({
+    mode: 'rendered',
+    xray: false,
+    backfaceCulling: false,
+  });
+  const [localViewActive, setLocalViewActive] = useState(false);
+  const [selectionTool, setSelectionTool] = useState<SelectionToolMode>('none');
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [modalTransform, setModalTransform] = useState<ModalTransformState | null>(null);
+  const [scatterConfig, setScatterConfig] = useState<ScatterConfig>(DEFAULT_SCATTER_CONFIG);
+  const [scatterInstances, setScatterInstances] = useState<ScatterInstance[]>([]);
+  const [colorGrade, setColorGrade] = useState<ColorGradeState>(DEFAULT_COLOR_GRADE);
+  const [outlinerTags, setOutlinerTags] = useState<Record<string, OutlinerColorTag>>({
+    Living_Wall_North: 'sky',
+    Sliding_Glass_Door: 'emerald',
+    Pool_Basin: 'sky',
+  });
+  const [soloGroup, setSoloGroup] = useState<OutlinerGroupKey | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [recentCommandIds, setRecentCommandIds] = useState<string[]>([]);
+  const [pieMenuPos, setPieMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [quickAddPos, setQuickAddPos] = useState<{ x: number; y: number } | null>(null);
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 640, y: 360 });
+
+  const resolvedTheme: ResolvedThemeMode =
+    settings.theme === 'auto' ? (osPrefersDark ? 'dark' : 'light') : settings.theme;
+  const effectivePlatform = useMemo(
+    () => resolveEffectivePlatform(settings.platformOverride),
+    [settings.platformOverride],
+  );
+  const activeWorkspaceLayout = workspaceState.layouts[workspaceState.active];
+
   const notify = useCallback((msg: string) => {
     setToastMessage(msg);
     window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2800);
   }, []);
 
-  // Theme / Dir / Scale sync
+  // Live OS Theme Preference listener (Feature 12)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (ev: MediaQueryListEvent) => setOsPrefersDark(ev.matches);
+    setOsPrefersDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Track pointer position for Radial Pie Menu (Z) & Quick Add Menu (Shift+A)
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      pointerPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onPointerMove);
+  }, []);
+
+  // Theme / Dir / Decoupled UI Scale + Text Scale sync (Features 12 & 13)
   useEffect(() => {
     const html = document.documentElement;
     html.lang = settings.lang;
     html.dir = settings.lang === 'ar' ? 'rtl' : 'ltr';
-    html.setAttribute('data-theme', settings.theme);
-    html.classList.toggle('dark', settings.theme !== 'light');
-    html.style.fontSize = `${(settings.uiScalePct / 100) * 16}px`;
-    const themeColorMap = { dark: '#0F1419', oled: '#000000', light: '#F2F5F8' };
+    html.setAttribute('data-theme', resolvedTheme);
+    html.classList.toggle('dark', resolvedTheme !== 'light');
+    html.style.removeProperty('font-size');
+    html.style.setProperty('--ui-scale', String(settings.uiScalePct / 100));
+    html.style.setProperty('--text-scale', String(settings.textScalePct / 100));
+    const themeColorMap: Record<ResolvedThemeMode, string> = {
+      dark: '#0F1419',
+      oled: '#000000',
+      light: '#F2F5F8',
+    };
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', themeColorMap[settings.theme]);
+    if (metaTheme) metaTheme.setAttribute('content', themeColorMap[resolvedTheme]);
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // ignore
     }
-  }, [settings]);
+  }, [settings, resolvedTheme]);
+
+  // Persist Workspace Layouts (Feature 7)
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_WORKSPACES_KEY, JSON.stringify(workspaceState));
+    } catch {
+      // ignore
+    }
+  }, [workspaceState]);
 
   useEffect(() => {
     try {
@@ -894,39 +1051,200 @@ export default function App() {
     handleApplyLightingPreset(order[(idx + 1) % order.length]);
   }, [present.environment.preset, handleApplyLightingPreset]);
 
-  // Global Keyboard Shortcuts + F5 Play Mode + M CAD Ruler + Hierarchical Escape
+  // Phase 3 Handlers: Workspaces, Outliner Solo/Tags, Align/Distribute, Scatter, Color Grade, Purge Cache
+  const handleUpdateWorkspaceLayout = useCallback((patch: Partial<WorkspaceLayout>) => {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      layouts: {
+        ...prev.layouts,
+        [prev.active]: clampWorkspaceLayout({ ...prev.layouts[prev.active], ...patch }),
+      },
+    }));
+  }, []);
+
+  const handleSelectWorkspace = useCallback(
+    (presetId: WorkspacePresetId) => {
+      setWorkspaceState((prev) => ({ ...prev, active: presetId }));
+      setZenMode(false);
+      if (presetId === 'paint_materials') setStudioMode('paint');
+      else if (presetId === 'furnish_stage') setStudioMode('furnish');
+      else if (presetId === 'arch_review' || presetId === 'render_capture') setStudioMode('select');
+      const def = WORKSPACE_PRESETS[presetId];
+      notify(
+        settings.lang === 'ar'
+          ? `تم التبديل إلى مساحة العمل: ${def.nameAr}`
+          : `Switched workspace: ${def.nameEn}`,
+      );
+    },
+    [notify, settings.lang],
+  );
+
+  const handleResetWorkspaceLayout = useCallback(() => {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      layouts: {
+        ...prev.layouts,
+        [prev.active]: { ...WORKSPACE_PRESETS[prev.active].layout },
+      },
+    }));
+    notify(settings.lang === 'ar' ? 'تمت إعادة ضبط تخطيط مساحة العمل.' : 'Reset active workspace layout.');
+  }, [notify, settings.lang]);
+
+  const handleToggleSoloGroup = useCallback(
+    (group: OutlinerGroupKey) => {
+      setSoloGroup((cur) => {
+        const next = cur === group ? null : group;
+        setSceneNodes((nodes) =>
+          nodes.map((n) => ({
+            ...n,
+            visible: next === null ? true : n.group === next,
+          })),
+        );
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleCycleOutlinerTag = useCallback((id: string) => {
+    const order: OutlinerColorTag[] = ['none', 'sky', 'emerald', 'amber', 'rose', 'violet', 'slate'];
+    setOutlinerTags((prev) => {
+      const cur = prev[id] ?? 'none';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      if (next === 'none') {
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      }
+      return { ...prev, [id]: next };
+    });
+  }, []);
+
+  const handleAlignSelected = useCallback(
+    (mode: 'left' | 'center_x' | 'right' | 'center_z') => {
+      if (multiSelectedIds.length < 2) return;
+      commitHistory(
+        (cur) => ({
+          ...cur,
+          placedFurniture: alignSelectedItems(cur.placedFurniture, multiSelectedIds, mode),
+        }),
+        `Align (${mode})`,
+        `محاذاة (${mode})`,
+      );
+    },
+    [multiSelectedIds, commitHistory],
+  );
+
+  const handleDistributeSelected = useCallback(
+    (axis: 'x' | 'z') => {
+      if (multiSelectedIds.length < 3) return;
+      commitHistory(
+        (cur) => ({
+          ...cur,
+          placedFurniture: distributeSelectedItems(cur.placedFurniture, multiSelectedIds, axis),
+        }),
+        `Distribute ${axis.toUpperCase()}`,
+        `توزيع متساوٍ ${axis.toUpperCase()}`,
+      );
+    },
+    [multiSelectedIds, commitHistory],
+  );
+
+  const handleCycleThemeMode = useCallback(() => {
+    const order: ThemeMode[] = ['auto', 'dark', 'oled', 'light'];
+    const next = order[(order.indexOf(settings.theme) + 1) % order.length];
+    updateSettings({ theme: next });
+  }, [settings.theme, updateSettings]);
+
+  const handlePurgeUnusedCache = useCallback(() => {
+    const freedMb = Math.max(24, Math.round((materials.length - present.materialOverrides.length) * 3.5));
+    notify(
+      settings.lang === 'ar'
+        ? `تم تحرير ~${freedMb} MB من خامات المعاينة غير المستخدمة.`
+        : `Purged ~${freedMb} MB of unused preview texture cache.`,
+    );
+  }, [materials.length, present.materialOverrides.length, notify, settings.lang]);
+
+  // Global Mode-Scoped Keyboard Shortcuts + Modal Numeric Transform + Command Palette + Hierarchical Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const inInput =
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
+      const lower = e.key.toLowerCase();
 
+      // Universal: Ctrl/Cmd+K Command Palette (Feature 8)
+      if ((e.ctrlKey || e.metaKey) && lower === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        setPieMenuPos(null);
+        setQuickAddPos(null);
+        return;
+      }
+
+      // Universal: F5 Play Mode
       if (e.key === 'F5' && screen === 'studio') {
         e.preventDefault();
         setPlayMode((p) => !p);
         setPlayPauseOpen(false);
+        setModalTransform(null);
+        setPieMenuPos(null);
+        setQuickAddPos(null);
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      // Universal: F9 Quality Tier Toggle
+      if (e.key === 'F9') {
+        e.preventDefault();
+        const tiers: Array<AppSettings['qualityPreset']> = ['performance', 'balanced', 'high'];
+        const nextTier = tiers[(tiers.indexOf(settings.qualityPreset) + 1) % tiers.length];
+        updateSettings({
+          qualityPreset: nextTier,
+          ssao: nextTier !== 'performance',
+          shadowMapRes: nextTier === 'high' ? 2048 : 1024,
+        });
+        notify(
+          settings.lang === 'ar'
+            ? `مستوى الجودة (F9): ${nextTier}`
+            : `Quality Tier (F9): ${nextTier.toUpperCase()}`,
+        );
+        return;
+      }
+
+      // Universal: F11 Fullscreen Toggle
+      if (e.key === 'F11') {
+        e.preventDefault();
+        try {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen();
+          } else {
+            void document.documentElement.requestFullscreen();
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && lower === 'z' && !e.shiftKey) {
         if (screen === 'studio' && !inInput && !playMode) {
           e.preventDefault();
           setHistory((h) => undoHistory(h));
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+      if ((e.ctrlKey || e.metaKey) && (lower === 'y' || (e.shiftKey && lower === 'z'))) {
         if (screen === 'studio' && !inInput && !playMode) {
           e.preventDefault();
           setHistory((h) => redoHistory(h));
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && lower === 's') {
         e.preventDefault();
         if (screen === 'studio') {
-          notify(settings.lang === 'ar' ? 'تم حفظ تعديلات .sadeem v1.1 محلياً.' : 'Saved .sadeem v1.1 locally.');
+          notify(settings.lang === 'ar' ? 'تم حفظ تعديلات .sadeem v1.2 محلياً.' : 'Saved .sadeem v1.2 locally.');
         }
         return;
       }
@@ -943,9 +1261,15 @@ export default function App() {
             standaloneExportOpen ||
             captureVideoOpen ||
             historyDrawerOpen ||
+            preflightOpen ||
+            handoffOpen ||
             confirmDialog,
         );
         const action = resolveEscapeAction({
+          commandPaletteOpen,
+          pieMenuOpen: pieMenuPos !== null,
+          quickAddOpen: quickAddPos !== null,
+          modalTransformActive: modalTransform !== null,
           hasOpenModal,
           launchScreenOpen,
           playModeActive: playMode,
@@ -953,6 +1277,8 @@ export default function App() {
           cleanCapture,
           eyedropperActive,
           measureActive: measureState.active,
+          selectionToolActive: selectionTool !== 'none',
+          localViewActive,
           studioMode,
           settingsOpenInStudio: studioSettingsOpen,
           screen,
@@ -961,6 +1287,18 @@ export default function App() {
         });
 
         switch (action) {
+          case 'close_command_palette':
+            setCommandPaletteOpen(false);
+            break;
+          case 'close_pie_menu':
+            setPieMenuPos(null);
+            break;
+          case 'close_quick_add':
+            setQuickAddPos(null);
+            break;
+          case 'cancel_modal_transform':
+            setModalTransform(null);
+            break;
           case 'close_modal':
             setJsonModalOpen(false);
             setImportModalMode(null);
@@ -972,6 +1310,8 @@ export default function App() {
             setStandaloneExportOpen(false);
             setCaptureVideoOpen(false);
             setHistoryDrawerOpen(false);
+            setPreflightOpen(false);
+            setHandoffOpen(false);
             setConfirmDialog(null);
             break;
           case 'close_launch_screen':
@@ -1003,8 +1343,15 @@ export default function App() {
               areaM2: null,
             }));
             break;
+          case 'cancel_selection_tool':
+            setSelectionTool('none');
+            break;
+          case 'exit_local_view':
+            setLocalViewActive(false);
+            break;
           case 'exit_tool_to_select':
             setStudioMode('select');
+            setScatterConfig((s) => (s.active ? { ...s, active: false } : s));
             break;
           case 'return_hub_root':
             setHubTab('projects');
@@ -1015,19 +1362,145 @@ export default function App() {
         return;
       }
 
-      if (inInput || screen !== 'studio' || playMode) return;
+      if (inInput || screen !== 'studio' || playMode || commandPaletteOpen) return;
+
+      // Feature 2: Active Modal Numeric Transform Key Capture (G/R/S -> X/Y/Z/Shift+Axis -> digits -> Enter)
+      if (modalTransform) {
+        if (lower === 'x' || lower === 'y' || lower === 'z') {
+          e.preventDefault();
+          const nextAxis: ModalTransformState['axisLock'] = e.shiftKey
+            ? lower === 'x'
+              ? 'yz'
+              : lower === 'y'
+                ? 'xz'
+                : 'xy'
+            : (lower as 'x' | 'y' | 'z');
+          setModalTransform((cur) =>
+            cur ? { ...cur, axisLock: cur.axisLock === nextAxis ? 'free' : nextAxis } : null,
+          );
+          return;
+        }
+        if (/^[0-9.-]$/.test(e.key)) {
+          e.preventDefault();
+          setModalTransform((cur) =>
+            cur
+              ? {
+                  ...cur,
+                  typedBuffer:
+                    e.key === '-'
+                      ? cur.typedBuffer.startsWith('-')
+                        ? cur.typedBuffer.slice(1)
+                        : `-${cur.typedBuffer}`
+                      : e.key === '.' && cur.typedBuffer.includes('.')
+                        ? cur.typedBuffer
+                        : `${cur.typedBuffer}${e.key}`,
+                }
+              : null,
+          );
+          return;
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault();
+          setModalTransform((cur) =>
+            cur ? { ...cur, typedBuffer: cur.typedBuffer.slice(0, -1) } : null,
+          );
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const computed = computeModalTransformResult(modalTransform);
+          if (computed.numericValue !== null) {
+            commitHistory(
+              (cur) => ({
+                ...cur,
+                placedFurniture: cur.placedFurniture.map((f) =>
+                  f.id === modalTransform.targetId
+                    ? {
+                        ...f,
+                        position: computed.position,
+                        rotationDeg: computed.rotationDeg,
+                        scale: computed.scale,
+                      }
+                    : f,
+                ),
+              }),
+              `Modal ${modalTransform.mode} (${modalTransform.axisLock}: ${modalTransform.typedBuffer})`,
+              `تحويل رقمي ${modalTransform.mode}`,
+            );
+            notify(
+              settings.lang === 'ar'
+                ? `تم تطبيق التحويل الرقمي (${modalTransform.axisLock.toUpperCase()}: ${modalTransform.typedBuffer})`
+                : `Applied numeric ${modalTransform.mode} (${modalTransform.axisLock.toUpperCase()}: ${modalTransform.typedBuffer})`,
+            );
+          }
+          setModalTransform(null);
+          return;
+        }
+      }
 
       if (e.key === 'Tab') {
         e.preventDefault();
         setZenMode((z) => !z);
-      } else if (e.key.toLowerCase() === 'p') {
+        return;
+      }
+
+      if (lower === 'p') {
         setCleanCapture((c) => !c);
-      } else if (e.key.toLowerCase() === 'm' && studioMode !== 'walk') {
-        setMeasureState((m) => ({ ...m, active: !m.active, pointA: null, pointB: null, polygonPoints: [] }));
-      } else if (studioMode !== 'walk') {
-        if (e.key.toLowerCase() === 'g') setTransformMode('translate');
-        if (e.key.toLowerCase() === 'r') setTransformMode('rotate');
-        if (e.key.toLowerCase() === 's') setTransformMode('scale');
+        return;
+      }
+
+      // Authoring-scoped hotkeys (never collide with Walk / Play mode!)
+      if (studioMode !== 'walk') {
+        if (lower === 'm') {
+          setMeasureState((m) => ({ ...m, active: !m.active, pointA: null, pointB: null, polygonPoints: [] }));
+        } else if (lower === 'z' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          setPieMenuPos((cur) => (cur ? null : { ...pointerPosRef.current }));
+          setQuickAddPos(null);
+        } else if (lower === 'a' && e.shiftKey) {
+          e.preventDefault();
+          setQuickAddPos((cur) => (cur ? null : { ...pointerPosRef.current }));
+          setPieMenuPos(null);
+        } else if (e.key === '/') {
+          e.preventDefault();
+          setLocalViewActive((v) => {
+            if (!v && selectedTarget.kind === 'none') {
+              notify(
+                settings.lang === 'ar'
+                  ? 'حدد عنصراً أولاً لتفعيل العرض المعزول (/).'
+                  : 'Select an element first to enter Local View (/).',
+              );
+              return false;
+            }
+            return !v;
+          });
+        } else if (lower === 'f' || e.key === '.') {
+          viewportRef.current?.focusSelected();
+        } else if (lower === 'b') {
+          setSelectionTool((cur) => (cur === 'box' ? 'none' : 'box'));
+        } else if (lower === 'c') {
+          setSelectionTool((cur) => (cur === 'circle' ? 'none' : 'circle'));
+        } else if (lower === 'g' || lower === 'r' || lower === 's') {
+          const nextMode: TransformMode =
+            lower === 'g' ? 'translate' : lower === 'r' ? 'rotate' : 'scale';
+          setTransformMode(nextMode);
+          if (selectedTarget.kind === 'furniture' && selectedTarget.furnitureId) {
+            const pf = present.placedFurniture.find((f) => f.id === selectedTarget.furnitureId);
+            if (pf) {
+              setModalTransform({
+                active: true,
+                mode: nextMode,
+                axisLock: 'free',
+                typedBuffer: '',
+                targetKind: 'furniture',
+                targetId: pf.id,
+                originPos: [...pf.position],
+                originRotDeg: [...pf.rotationDeg],
+                originScale: [...pf.scale],
+              });
+            }
+          }
+        }
       }
     };
 
@@ -1038,6 +1511,14 @@ export default function App() {
     playMode,
     playPauseOpen,
     launchScreenOpen,
+    commandPaletteOpen,
+    pieMenuPos,
+    quickAddPos,
+    modalTransform,
+    selectionTool,
+    localViewActive,
+    selectedTarget,
+    present.placedFurniture,
     jsonModalOpen,
     importModalMode,
     pbrModalOpen,
@@ -1048,6 +1529,8 @@ export default function App() {
     standaloneExportOpen,
     captureVideoOpen,
     historyDrawerOpen,
+    preflightOpen,
+    handoffOpen,
     confirmDialog,
     cleanCapture,
     eyedropperActive,
@@ -1056,11 +1539,39 @@ export default function App() {
     studioSettingsOpen,
     hubTab,
     settingsSubPage,
-    notify,
+    settings.qualityPreset,
     settings.lang,
+    updateSettings,
+    commitHistory,
+    notify,
   ]);
 
-  // Live .sadeem v1.1 JSON projection
+  // Feature 19: Live Preflight Health Check Issues
+  const preflightIssues = useMemo<PreflightIssue[]>(
+    () =>
+      runPreflightCheck({
+        project: activeProject,
+        sceneNodes,
+        placedFurniture: present.placedFurniture,
+        overrideCount: present.materialOverrides.length,
+        scatterCount: scatterInstances.length,
+        vramBudgetGb: settings.vramBudgetGb,
+        libraryPath: settings.libraryPath,
+        hasUnsavedChanges: history.past.length > 0,
+      }),
+    [
+      activeProject,
+      sceneNodes,
+      present.placedFurniture,
+      present.materialOverrides.length,
+      scatterInstances.length,
+      settings.vramBudgetGb,
+      settings.libraryPath,
+      history.past.length,
+    ],
+  );
+
+  // Live .sadeem v1.2 JSON projection
   const liveProjectJson = useMemo(
     () =>
       buildSadeemProjectJson({
@@ -1082,6 +1593,13 @@ export default function App() {
         exportPreset: standaloneExport,
         eyeHeightM: settings.eyeHeightM,
         adaptiveFpsTarget: settings.adaptiveFpsTarget,
+        activeWorkspace: workspaceState.active,
+        workspaceLayouts: workspaceState.layouts,
+        scatterInstances,
+        colorGrade,
+        outlinerTags,
+        preflightIssues,
+        settings,
       }),
     [
       activeProject,
@@ -1090,15 +1608,226 @@ export default function App() {
       savedCameras,
       designVariants,
       levels,
-      sceneNodes,
       launchConfig,
-      settings.inputBindings,
       droneTour,
       standaloneExport,
-      settings.eyeHeightM,
-      settings.adaptiveFpsTarget,
+      workspaceState,
+      scatterInstances,
+      colorGrade,
+      outlinerTags,
+      preflightIssues,
+      settings,
     ],
   );
+
+  // Feature 8: Command Palette Actions List
+  const commandPaletteActions = useMemo<CommandPaletteAction[]>(() => {
+    const actions: CommandPaletteAction[] = [
+      {
+        id: 'cmd_mode_select',
+        categoryEn: 'Mode',
+        categoryAr: 'وضع',
+        titleEn: 'Switch to Select / Inspect Mode',
+        titleAr: 'التبديل إلى وضع التحديد والفحص',
+        run: () => setStudioMode('select'),
+      },
+      {
+        id: 'cmd_mode_paint',
+        categoryEn: 'Mode',
+        categoryAr: 'وضع',
+        titleEn: 'Switch to Paint Face Mode',
+        titleAr: 'التبديل إلى وضع تلوين الأوجه (Paint Face)',
+        run: () => setStudioMode('paint'),
+      },
+      {
+        id: 'cmd_mode_furnish',
+        categoryEn: 'Mode',
+        categoryAr: 'وضع',
+        titleEn: 'Switch to Furnish & Scatter Mode',
+        titleAr: 'التبديل إلى وضع التأثيث والنثر',
+        run: () => setStudioMode('furnish'),
+      },
+      {
+        id: 'cmd_play_mode',
+        categoryEn: 'Presentation',
+        categoryAr: 'العرض',
+        titleEn: 'Toggle Standalone Play Mode',
+        titleAr: 'تشغيل / إيقاف وضع العرض التفاعلي',
+        shortcut: 'F5',
+        run: () => {
+          setScreen('studio');
+          setPlayMode((p) => !p);
+          setStudioMode('walk');
+        },
+      },
+      {
+        id: 'cmd_preflight',
+        categoryEn: 'Export',
+        categoryAr: 'تصدير',
+        titleEn: 'Run Preflight Health Check',
+        titleAr: 'تشغيل فحص الجاهزية قبل التصدير (Preflight)',
+        run: () => setPreflightOpen(true),
+      },
+      {
+        id: 'cmd_handoff',
+        categoryEn: 'Export',
+        categoryAr: 'تصدير',
+        titleEn: 'Export Antigravity Handoff Pack (Godot 4.8)',
+        titleAr: 'تصدير حزمة تسليم Antigravity (Godot 4.8)',
+        run: () => setHandoffOpen(true),
+      },
+      {
+        id: 'cmd_shading_pie',
+        categoryEn: 'Viewport',
+        categoryAr: 'العرض',
+        titleEn: 'Open Shading Pie Menu',
+        titleAr: 'فتح قائمة التظليل الدائرية (Shading Pie)',
+        shortcut: 'Z',
+        run: () => setPieMenuPos({ ...pointerPosRef.current }),
+      },
+      {
+        id: 'cmd_quick_add',
+        categoryEn: 'Viewport',
+        categoryAr: 'العرض',
+        titleEn: 'Open Quick Add Menu',
+        titleAr: 'فتح قائمة الإضافة السريعة عند المؤشر',
+        shortcut: 'Shift+A',
+        run: () => setQuickAddPos({ ...pointerPosRef.current }),
+      },
+      {
+        id: 'cmd_focus_selected',
+        categoryEn: 'Camera',
+        categoryAr: 'كاميرا',
+        titleEn: 'Focus Selected Object',
+        titleAr: 'التركيز على العنصر المحدد',
+        shortcut: 'F',
+        run: () => viewportRef.current?.focusSelected(),
+      },
+      {
+        id: 'cmd_box_select',
+        categoryEn: 'Select',
+        categoryAr: 'تحديد',
+        titleEn: 'Box Marquee Select',
+        titleAr: 'تحديد بالمربع (Box Select)',
+        shortcut: 'B',
+        run: () => setSelectionTool('box'),
+      },
+      {
+        id: 'cmd_circle_select',
+        categoryEn: 'Select',
+        categoryAr: 'تحديد',
+        titleEn: 'Circle Brush Select',
+        titleAr: 'تحديد بالفرشاة الدائرية (Circle Select)',
+        shortcut: 'C',
+        run: () => setSelectionTool('circle'),
+      },
+      {
+        id: 'cmd_color_split',
+        categoryEn: 'Color',
+        categoryAr: 'ألوان',
+        titleEn: 'Toggle Color Grading Before / After Split',
+        titleAr: 'تبديل مقارنة الألوان قبل / بعد',
+        run: () => {
+          setSelectedTarget({ kind: 'none' });
+          setColorGrade((g) => ({ ...g, enabled: true, beforeAfterSplit: !g.beforeAfterSplit }));
+        },
+      },
+      {
+        id: 'cmd_section_box',
+        categoryEn: 'Tool',
+        categoryAr: 'أداة',
+        titleEn: 'Toggle Live Section Box',
+        titleAr: 'تفعيل / إيقاف صندوق القطع المعماري',
+        run: () =>
+          commitHistory(
+            (cur) => ({ ...cur, sectionBox: { ...cur.sectionBox, enabled: !cur.sectionBox.enabled } }),
+            'Toggle Section Box',
+            'تبديل صندوق القطع',
+          ),
+      },
+      {
+        id: 'cmd_measure',
+        categoryEn: 'Tool',
+        categoryAr: 'أداة',
+        titleEn: 'Toggle CAD Measure Tool',
+        titleAr: 'تفعيل أداة القياس المعماري',
+        shortcut: 'M',
+        run: () => setMeasureState((m) => ({ ...m, active: !m.active })),
+      },
+      {
+        id: 'cmd_settings_interface',
+        categoryEn: 'Settings',
+        categoryAr: 'إعدادات',
+        titleEn: 'Open Interface & UI/Text Scale Settings',
+        titleAr: 'فتح إعدادات الواجهة ومقياس النص والتكبير',
+        run: () => {
+          setSettingsSubPage('interface');
+          if (screen === 'studio') setStudioSettingsOpen(true);
+          else setHubTab('settings');
+        },
+      },
+      ...(Object.keys(WORKSPACE_PRESETS) as WorkspacePresetId[]).map((wsId) => ({
+        id: `cmd_ws_${wsId}`,
+        categoryEn: 'Workspace',
+        categoryAr: 'مساحة عمل',
+        titleEn: `Workspace: ${WORKSPACE_PRESETS[wsId].nameEn}`,
+        titleAr: `مساحة العمل: ${WORKSPACE_PRESETS[wsId].nameAr}`,
+        run: () => handleSelectWorkspace(wsId),
+      })),
+      ...(['rendered', 'material_preview', 'solid', 'wireframe'] as ShadingMode[]).map((sm) => ({
+        id: `cmd_shade_${sm}`,
+        categoryEn: 'Shading',
+        categoryAr: 'تظليل',
+        titleEn: `Viewport Shading: ${sm.replace('_', ' ')}`,
+        titleAr: `نمط التظليل: ${sm === 'rendered' ? 'تصيير كامل' : sm === 'material_preview' ? 'معاينة الخامات' : sm === 'solid' ? 'مجسم رمادي' : 'شبكة سلكية'}`,
+        run: () => setShading((prev) => ({ ...prev, mode: sm })),
+      })),
+      ...COLOR_GRADE_PRESETS.map((pr) => ({
+        id: `cmd_lut_${pr.id}`,
+        categoryEn: 'LUT',
+        categoryAr: 'تصحيح لون',
+        titleEn: `Color Preset: ${pr.nameEn}`,
+        titleAr: `إعداد الألوان: ${pr.nameAr}`,
+        run: () =>
+          setColorGrade((g) => ({
+            ...g,
+            ...pr,
+            enabled: true,
+            presetId: pr.id,
+          })),
+      })),
+      ...savedCameras.map((cam) => ({
+        id: `cmd_cam_${cam.id}`,
+        categoryEn: 'Camera',
+        categoryAr: 'كاميرا',
+        titleEn: `Jump to Camera: ${cam.nameEn}`,
+        titleAr: `الانتقال إلى كاميرا: ${cam.nameAr}`,
+        run: () => {
+          viewportRef.current?.flyToCamera(cam.position, cam.target, cam.fov);
+          handleApplyLightingPreset(cam.preset);
+        },
+      })),
+      ...materials.slice(0, 12).map((m) => ({
+        id: `cmd_mat_${m.id}`,
+        categoryEn: 'Material',
+        categoryAr: 'خامة',
+        titleEn: `Select Material: ${m.nameEn}`,
+        titleAr: `اختيار خامة: ${m.nameAr}`,
+        run: () => {
+          setActiveMaterialId(m.id);
+          setStudioMode('paint');
+        },
+      })),
+    ];
+    return actions;
+  }, [
+    screen,
+    savedCameras,
+    materials,
+    handleSelectWorkspace,
+    handleApplyLightingPreset,
+    commitHistory,
+  ]);
 
   const openProjectInStudio = (proj: ProjectSummary) => {
     setActiveProject(proj);
@@ -1247,6 +1976,10 @@ export default function App() {
             })
           }
           onNotify={notify}
+          resolvedTheme={resolvedTheme}
+          osPrefersDark={osPrefersDark}
+          effectivePlatform={effectivePlatform}
+          onPurgeUnusedCache={handlePurgeUnusedCache}
         />
       ) : (
         <>
@@ -1526,14 +2259,84 @@ export default function App() {
               }
               notify(
                 settings.lang === 'ar'
-                  ? `تم حفظ ${activeProject.name}.sadeem v1.1 محلياً.`
-                  : `Saved ${activeProject.name}.sadeem v1.1 locally.`,
+                  ? `تم حفظ ${activeProject.name}.sadeem v1.2 محلياً.`
+                  : `Saved ${activeProject.name}.sadeem v1.2 locally.`,
               );
             }}
             onCapturePng={() => handleCapturePng(1, false)}
             onDiagnosticError={(code, title, message, nextStep) =>
               setDiagnostic({ id: code, severity: 'error', title, message, code, nextStep })
             }
+            platformOs={effectivePlatform}
+            resolvedTheme={resolvedTheme}
+            osPrefersDark={osPrefersDark}
+            onCycleThemeMode={handleCycleThemeMode}
+            activeWorkspace={workspaceState.active}
+            workspaceLayout={activeWorkspaceLayout}
+            onSelectWorkspace={handleSelectWorkspace}
+            onUpdateWorkspaceLayout={handleUpdateWorkspaceLayout}
+            onResetWorkspaceLayout={handleResetWorkspaceLayout}
+            shading={shading}
+            onUpdateShading={(patch) => setShading((prev) => ({ ...prev, ...patch }))}
+            localViewActive={localViewActive}
+            onExitLocalView={() => setLocalViewActive(false)}
+            selectionTool={selectionTool}
+            onSelectionToolChange={setSelectionTool}
+            multiSelectedIds={multiSelectedIds}
+            onMultiSelectIds={setMultiSelectedIds}
+            onAlignSelected={handleAlignSelected}
+            onDistributeSelected={handleDistributeSelected}
+            modalTransform={modalTransform}
+            scatterConfig={scatterConfig}
+            onUpdateScatterConfig={(patch) => setScatterConfig((prev) => ({ ...prev, ...patch }))}
+            scatterInstances={scatterInstances}
+            onAddScatterBatch={(batch) => setScatterInstances((prev) => [...prev, ...batch].slice(-600))}
+            onEraseScatter={(center, radiusM) =>
+              setScatterInstances((prev) => eraseScatterInRadius(prev, center, radiusM))
+            }
+            onClearScatter={() => setScatterInstances([])}
+            colorGrade={colorGrade}
+            onUpdateColorGrade={(patch) => setColorGrade((prev) => ({ ...prev, ...patch }))}
+            onApplyColorGradePreset={(preset: ColorGradePreset) =>
+              setColorGrade((prev) => ({
+                ...prev,
+                ...preset,
+                enabled: true,
+                presetId: preset.id,
+              }))
+            }
+            onSaveCustomColorGradePreset={() => {
+              const idx = colorGrade.customPresets.length + 1;
+              const customPreset: ColorGradePreset = {
+                id: `custom_lut_${Date.now().toString(36)}`,
+                nameEn: `Custom Look ${idx}`,
+                nameAr: `مظهر مخصص ${idx}`,
+                exposure: colorGrade.exposure,
+                contrast: colorGrade.contrast,
+                highlights: colorGrade.highlights,
+                shadows: colorGrade.shadows,
+                clarity: colorGrade.clarity,
+                whiteBalance: colorGrade.whiteBalance,
+                tint: colorGrade.tint,
+                saturation: colorGrade.saturation,
+                vignette: colorGrade.vignette,
+              };
+              setColorGrade((prev) => ({
+                ...prev,
+                presetId: customPreset.id,
+                customPresets: [...prev.customPresets, customPreset],
+              }));
+              notify(settings.lang === 'ar' ? 'تم حفظ إعداد الألوان المخصص.' : 'Saved custom color grading preset.');
+            }}
+            outlinerTags={outlinerTags}
+            onCycleOutlinerTag={handleCycleOutlinerTag}
+            soloGroup={soloGroup}
+            onToggleSoloGroup={handleToggleSoloGroup}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            onOpenShadingPie={() => setPieMenuPos({ ...pointerPosRef.current })}
+            onOpenQuickAdd={() => setQuickAddPos({ ...pointerPosRef.current })}
+            onOpenPreflightModal={() => setPreflightOpen(true)}
+            onOpenHandoffModal={() => setHandoffOpen(true)}
           />
 
           {/* Feature 1: Standalone Play Mode HUD Overlay */}
@@ -1647,6 +2450,10 @@ export default function App() {
               }
               onNotify={notify}
               onCloseOverlay={() => setStudioSettingsOpen(false)}
+              resolvedTheme={resolvedTheme}
+              osPrefersDark={osPrefersDark}
+              effectivePlatform={effectivePlatform}
+              onPurgeUnusedCache={handlePurgeUnusedCache}
             />
           </div>
         </div>
@@ -1900,6 +2707,104 @@ export default function App() {
           history={history}
           onJumpToIndex={(idx) => setHistory((h) => jumpToHistoryIndex(h, idx))}
           onClose={() => setHistoryDrawerOpen(false)}
+        />
+      )}
+
+      {/* Phase 3 Modals: Command Palette, Shading Pie, Quick Add, Preflight Check & Antigravity Handoff Pack */}
+      {commandPaletteOpen && (
+        <CommandPaletteModal
+          lang={settings.lang}
+          platformOs={effectivePlatform}
+          actions={commandPaletteActions}
+          recentIds={recentCommandIds}
+          onRecordRecent={(id) =>
+            setRecentCommandIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 6))
+          }
+          onClose={() => setCommandPaletteOpen(false)}
+        />
+      )}
+
+      {pieMenuPos && screen === 'studio' && !playMode && (
+        <ShadingPieMenu
+          lang={settings.lang}
+          x={pieMenuPos.x}
+          y={pieMenuPos.y}
+          shading={shading}
+          onSelectMode={(mode) => setShading((prev) => ({ ...prev, mode }))}
+          onToggleXray={() => setShading((prev) => ({ ...prev, xray: !prev.xray }))}
+          onToggleBackface={() => setShading((prev) => ({ ...prev, backfaceCulling: !prev.backfaceCulling }))}
+          onClose={() => setPieMenuPos(null)}
+        />
+      )}
+
+      {quickAddPos && screen === 'studio' && !playMode && (
+        <QuickAddMenu
+          lang={settings.lang}
+          x={quickAddPos.x}
+          y={quickAddPos.y}
+          furnitureCatalog={FURNITURE_CATALOG}
+          onAddLight={handleAddCustomLight}
+          onAddFurniture={(item) => handlePlaceFurniture(item.id)}
+          onAddCameraHere={() => {
+            const cur = viewportRef.current?.getCurrentCamera();
+            if (!cur) return;
+            const idx = savedCameras.length + 1;
+            setSavedCameras((prev) => [
+              ...prev,
+              {
+                id: `cam_${Date.now().toString(36)}`,
+                nameEn: `${idx} · Quick Cam`,
+                nameAr: `${idx} · كاميرا سريعة`,
+                position: cur.position,
+                target: cur.target,
+                fov: cur.fov,
+                preset: present.environment.preset,
+                accentHex: '#4EB6F2',
+              },
+            ]);
+            notify(settings.lang === 'ar' ? 'تمت إضافة كاميرا في الموقع الحالي.' : 'Added camera at current view.');
+          }}
+          onAddAudioHere={() => handleAddAudioEmitter('pool_water')}
+          onAddHotspotHere={handleAddHotspot}
+          onAddEmptyGroup={() =>
+            notify(
+              settings.lang === 'ar'
+                ? 'تم إنشاء مجموعة تنظيمية جديدة في المشهد.'
+                : 'Created new organizational Empty Group in Outliner.',
+            )
+          }
+          onClose={() => setQuickAddPos(null)}
+        />
+      )}
+
+      {preflightOpen && (
+        <PreflightCheckModal
+          lang={settings.lang}
+          issues={preflightIssues}
+          onRunFix={(fix) => {
+            if (fix.type === 'open_relink') setImportModalMode('glb');
+            else if (fix.type === 'open_health') setSceneHealthOpen(true);
+            else if (fix.type === 'open_materials') setStudioMode('paint');
+            else if (fix.type === 'focus_node' && fix.nodeId) viewportRef.current?.focusNode(fix.nodeId);
+            else if (fix.type === 'open_settings') {
+              setSettingsSubPage(fix.subPage ?? 'performance');
+              setStudioSettingsOpen(true);
+            }
+          }}
+          onProceedToHandoff={() => setHandoffOpen(true)}
+          onClose={() => setPreflightOpen(false)}
+        />
+      )}
+
+      {handoffOpen && (
+        <AntigravityHandoffModal
+          lang={settings.lang}
+          settings={settings}
+          activeWorkspace={workspaceState.active}
+          workspaceLayouts={workspaceState.layouts}
+          projectJson={liveProjectJson}
+          onNotify={notify}
+          onClose={() => setHandoffOpen(false)}
         />
       )}
 

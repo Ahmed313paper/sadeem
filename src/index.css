@@ -4,6 +4,9 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
+  --ui-scale: 1;
+  --text-scale: 1;
+  --spacing: calc(4px * var(--ui-scale, 1));
   --sadeem-base: #0F1419;
   --sadeem-panel: #151C24;
   --sadeem-elevated: #1C2530;
@@ -63,6 +66,10 @@
   box-sizing: border-box;
 }
 
+html {
+  font-size: calc(16px * var(--text-scale, 1));
+}
+
 html,
 body,
 #root {
@@ -73,6 +80,30 @@ body,
   background-color: var(--sadeem-base);
   color: var(--sadeem-text);
   font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+.sadeem-splitter-v {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+.sadeem-splitter-v:hover,
+.sadeem-splitter-v[data-dragging="true"] {
+  background: var(--sadeem-accent);
+}
+
+.sadeem-splitter-h {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+.sadeem-splitter-h:hover,
+.sadeem-splitter-h[data-dragging="true"] {
+  background: var(--sadeem-accent);
 }
 
 html[lang="en"] body {

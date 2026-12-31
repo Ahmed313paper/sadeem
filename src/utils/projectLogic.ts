@@ -1,6 +1,8 @@
 import {
+  AppSettings,
   ArchitecturalHotspot,
   AudioEmitterItem,
+  ColorGradeState,
   CustomLightItem,
   DesignVariantItem,
   DroneTourConfig,
@@ -11,21 +13,28 @@ import {
   InputBindingsConfig,
   LaunchScreenConfig,
   MaterialOverride,
+  OutlinerColorTag,
   PaintScope,
   PBRMaterialItem,
   PlacedFurnitureItem,
   PolyTier,
+  PreflightIssue,
   ProjectSummary,
   SadeemProjectFile,
   SavedCameraItem,
   SavedMeasurement,
+  ScatterAssetId,
+  ScatterInstance,
   SceneLevelConfig,
   SceneNodeInfo,
   SectionBoxState,
   StandaloneExportPreset,
   UnitSystem,
+  WorkspaceLayout,
+  WorkspacePresetId,
 } from '../types/sadeem';
 import { DEFAULT_INPUT_BINDINGS } from './phase2Logic';
+import { DEFAULT_COLOR_GRADE, WORKSPACE_PRESETS } from './phase3Logic';
 
 export const MAX_HISTORY_ENTRIES = 50;
 
@@ -339,15 +348,54 @@ export function buildSadeemProjectJson(params: {
   eyeHeightM?: number;
   adaptiveFpsTarget?: number;
   exportPreset?: StandaloneExportPreset;
+  // Phase 3 v1.2 additions
+  settings?: AppSettings;
+  activeWorkspace?: WorkspacePresetId;
+  workspaceLayouts?: Record<WorkspacePresetId, WorkspaceLayout>;
+  scatterInstances?: ScatterInstance[];
+  colorGrade?: ColorGradeState;
+  outlinerTags?: Record<string, OutlinerColorTag>;
+  preflightIssues?: PreflightIssue[];
 }): SadeemProjectFile {
   const ib = params.inputBindings ?? DEFAULT_INPUT_BINDINGS;
   const ls = params.launchScreen;
   const ep = params.exportPreset;
   const sp = params.environment.sunPath;
   const w = params.environment.weather;
+  const grade = params.colorGrade ?? DEFAULT_COLOR_GRADE;
+  const wsActive: WorkspacePresetId = params.activeWorkspace ?? 'paint_materials';
+  const wsLayouts: Record<WorkspacePresetId, WorkspaceLayout> = params.workspaceLayouts ?? {
+    paint_materials: WORKSPACE_PRESETS.paint_materials.layout,
+    furnish_stage: WORKSPACE_PRESETS.furnish_stage.layout,
+    arch_review: WORKSPACE_PRESETS.arch_review.layout,
+    render_capture: WORKSPACE_PRESETS.render_capture.layout,
+  };
+
+  // Group scatter instances by asset_id for Godot 4.8 MultiMeshInstance3D mapping
+  const scatterByAsset = new Map<ScatterAssetId, ScatterInstance[]>();
+  for (const inst of params.scatterInstances ?? []) {
+    const arr = scatterByAsset.get(inst.assetId) ?? [];
+    arr.push(inst);
+    scatterByAsset.set(inst.assetId, arr);
+  }
+  const scatterGroups = Array.from(scatterByAsset.entries()).map(([assetId, list]) => ({
+    asset_id: assetId,
+    godot_node: 'MultiMeshInstance3D' as const,
+    instance_count: list.length,
+    instances: list.map((i) => ({
+      pos: i.position,
+      yaw_deg: i.yawDeg,
+      scale: i.scale,
+    })),
+  }));
+
+  const pfIssues = params.preflightIssues ?? [];
+  const pfErrors = pfIssues.filter((i) => i.severity === 'error').length;
+  const pfWarnings = pfIssues.filter((i) => i.severity === 'warning').length;
+  const pfOk = pfIssues.filter((i) => i.severity === 'ok').length;
 
   return {
-    schema_version: '1.1',
+    schema_version: '1.2',
     app: 'com.mirva.sadeem',
     project_name: params.project.name,
     source_glb: {
@@ -533,6 +581,46 @@ export function buildSadeemProjectJson(params: {
       default_quality: ep?.defaultQuality ?? 'balanced',
       mode: ep?.inputMode ?? 'play_only',
     },
+    ui_prefs: {
+      theme_mode: params.settings?.theme ?? 'auto',
+      language: params.settings?.lang ?? 'ar',
+      ui_scale: Number(((params.settings?.uiScalePct ?? 100) / 100).toFixed(2)),
+      text_scale: Number(((params.settings?.textScalePct ?? 100) / 100).toFixed(2)),
+      platform_glyphs: params.settings?.platformOverride ?? 'auto',
+    },
+    workspaces: {
+      active: wsActive,
+      layouts: wsLayouts,
+    },
+    scatter_groups: scatterGroups,
+    adjustments: {
+      enabled: grade.enabled,
+      preset_id: grade.presetId,
+      exposure: Number(grade.exposure.toFixed(2)),
+      contrast: grade.contrast,
+      highlights: grade.highlights,
+      shadows: grade.shadows,
+      clarity: grade.clarity,
+      white_balance: grade.whiteBalance,
+      tint: grade.tint,
+      saturation: grade.saturation,
+      vignette: grade.vignette,
+    },
+    outliner_tags: params.outlinerTags ?? {},
+    desktop_settings: {
+      graphics_backend: params.settings?.graphicsBackend ?? 'auto',
+      vram_cap_gb: params.settings?.vramBudgetGb ?? 4,
+      texture_cap: params.settings?.textureCap ?? '1k_safe',
+      idle_fps: params.settings?.idleThrottleSec ? 12 : 60,
+      portable_mode: params.settings?.portableMode ?? false,
+      native_file_dialogs: params.settings?.nativeFileDialogs ?? true,
+      file_association_sadeem: params.settings?.fileAssociationSadeem ?? true,
+    },
+    preflight_snapshot: {
+      errors: pfErrors,
+      warnings: pfWarnings,
+      passed: pfOk,
+    },
   };
 }
 
@@ -549,15 +637,28 @@ export interface EscapeContext {
   playModeActive?: boolean;
   playPauseOpen?: boolean;
   launchScreenOpen?: boolean;
+  // Phase 3 additions
+  commandPaletteOpen?: boolean;
+  pieMenuOpen?: boolean;
+  quickAddOpen?: boolean;
+  modalTransformActive?: boolean;
+  selectionToolActive?: boolean;
+  localViewActive?: boolean;
 }
 
 export type EscapeAction =
+  | 'close_command_palette'
+  | 'close_pie_menu'
+  | 'close_quick_add'
+  | 'cancel_modal_transform'
+  | 'cancel_selection_tool'
   | 'close_modal'
   | 'close_launch_screen'
   | 'toggle_play_pause'
   | 'exit_clean_capture'
   | 'cancel_eyedropper'
   | 'cancel_measure'
+  | 'exit_local_view'
   | 'exit_tool_to_select'
   | 'close_settings_subpage'
   | 'close_studio_settings'
@@ -565,6 +666,10 @@ export type EscapeAction =
   | 'noop';
 
 export function resolveEscapeAction(ctx: EscapeContext): EscapeAction {
+  if (ctx.commandPaletteOpen) return 'close_command_palette';
+  if (ctx.pieMenuOpen) return 'close_pie_menu';
+  if (ctx.quickAddOpen) return 'close_quick_add';
+  if (ctx.modalTransformActive) return 'cancel_modal_transform';
   if (ctx.hasOpenModal) return 'close_modal';
   if (ctx.launchScreenOpen) return 'close_launch_screen';
   if (ctx.settingsSubPageOpen) return 'close_settings_subpage';
@@ -572,8 +677,10 @@ export function resolveEscapeAction(ctx: EscapeContext): EscapeAction {
   if (ctx.playModeActive) return 'toggle_play_pause';
   if (ctx.cleanCapture) return 'exit_clean_capture';
   if (ctx.screen === 'studio') {
+    if (ctx.selectionToolActive) return 'cancel_selection_tool';
     if (ctx.eyedropperActive) return 'cancel_eyedropper';
     if (ctx.measureActive) return 'cancel_measure';
+    if (ctx.localViewActive) return 'exit_local_view';
     if (ctx.studioMode !== 'select') return 'exit_tool_to_select';
     return 'noop';
   }

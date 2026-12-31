@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Cpu,
@@ -12,6 +13,8 @@ import {
   Info,
   KeyRound,
   Keyboard,
+  Laptop,
+  Monitor,
   Mouse,
   RefreshCw,
   RotateCcw,
@@ -23,11 +26,18 @@ import {
 import {
   AppSettings,
   BindableActionId,
+  GraphicsBackend,
+  IdleThrottleSec,
   InputGlyphStyle,
   LangCode,
+  PlatformOs,
+  PlatformOverride,
+  ResolvedThemeMode,
   SettingsSubPage,
+  TextureCap,
   ThemeMode,
   UpdateCheckResult,
+  VramBudgetGb,
 } from '../types/sadeem';
 import { t } from '../i18n/translations';
 import { estimateLocalStorageBytes, formatStorageSize } from '../utils/projectLogic';
@@ -36,6 +46,12 @@ import {
   detectInputConflict,
   swapInputBindings,
 } from '../utils/phase2Logic';
+import {
+  detectHostPlatform,
+  formatOsShortcut,
+  resolveEffectivePlatform,
+  validateArabicSafePath,
+} from '../utils/phase3Logic';
 import { BlueprintReticleBackdrop, MirvaFooterCard, SadeemIconMark } from './BrandMark';
 
 interface SettingsViewProps {
@@ -50,6 +66,10 @@ interface SettingsViewProps {
   onNotify: (msg: string) => void;
   onCloseOverlay?: () => void;
   connectedGamepadName?: string | null;
+  resolvedTheme?: ResolvedThemeMode;
+  osPrefersDark?: boolean;
+  effectivePlatform?: PlatformOs;
+  onPurgeUnusedCache?: () => void;
 }
 
 const ACTION_META: Array<{ id: BindableActionId; en: string; ar: string }> = [
@@ -112,12 +132,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
   onCloseOverlay,
   connectedGamepadName,
+  resolvedTheme = 'dark',
+  osPrefersDark = true,
+  effectivePlatform,
+  onPurgeUnusedCache,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollMap = useRef<Record<string, number>>({});
   const isRtl = lang === 'ar';
+  const hostOs = detectHostPlatform();
+  const activeOs = effectivePlatform ?? resolveEffectivePlatform(settings.platformOverride);
 
   const [inputTab, setInputTab] = useState<'keyboard' | 'mouse' | 'gamepad'>('keyboard');
+  const [sampleArabicPath, setSampleArabicPath] = useState<string>(
+    'E:\\sadeem\\فيلا_الروائي\\project.sadeem',
+  );
   const [capturingAction, setCapturingAction] = useState<{
     device: 'keyboard' | 'gamepad';
     action: BindableActionId;
@@ -655,6 +684,167 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Phase 3: VRAM Budget, Texture Cap & Idle Eco Power Saver */}
+            <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold">
+                    {lang === 'ar'
+                      ? 'إدارة ذاكرة VRAM والخامات وتوفير الطاقة'
+                      : 'VRAM Budget, Texture Cap & Idle Power Saver'}
+                  </div>
+                  <div className="text-[11px] text-[var(--sadeem-muted)]">
+                    {lang === 'ar'
+                      ? 'ضبط مخصص لبطاقات 4GB VRAM وتخفيض استهلاك GPU تلقائياً عند الخمول'
+                      : 'Tuned for 4GB VRAM GPUs with automatic idle GPU throttling'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPurgeUnusedCache?.();
+                    onNotify(
+                      lang === 'ar'
+                        ? 'تم تفريغ ذاكرة الخامات غير المستخدمة بنجاح.'
+                        : 'Purged unused texture & shader cache.',
+                    );
+                  }}
+                  className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--sadeem-elevated)]"
+                >
+                  {lang === 'ar' ? 'تفريغ الذاكرة غير المستخدمة' : 'Purge Unused Cache'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
+                    {lang === 'ar' ? 'سقف VRAM' : 'VRAM Budget Cap'}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1" dir="ltr">
+                    {([0, 2, 3, 4, 6] as VramBudgetGb[]).map((gb) => (
+                      <button
+                        key={gb}
+                        type="button"
+                        onClick={() => onUpdateSettings({ vramBudgetGb: gb })}
+                        className={`rounded border py-1 font-mono-tabular text-[11px] font-semibold ${
+                          settings.vramBudgetGb === gb
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                        }`}
+                      >
+                        {gb === 0 ? 'Auto' : `${gb}G`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
+                    {lang === 'ar' ? 'سقف دقة الخامات' : 'Texture Resolution Cap'}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1" dir="ltr">
+                    {(
+                      [
+                        { id: '1k_safe', label: '1K Safe' },
+                        { id: '2k_balanced', label: '2K' },
+                        { id: 'original', label: 'Orig' },
+                      ] as Array<{ id: TextureCap; label: string }>
+                    ).map((tc) => (
+                      <button
+                        key={tc.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ textureCap: tc.id })}
+                        className={`rounded border py-1 font-mono-tabular text-[11px] font-semibold ${
+                          settings.textureCap === tc.id
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                        }`}
+                      >
+                        {tc.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
+                    {lang === 'ar' ? 'توفير الطاقة عند الخمول (~12 FPS)' : 'Idle Power Saver (~12 FPS)'}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1" dir="ltr">
+                    {([5, 10, 30, 0] as IdleThrottleSec[]).map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onUpdateSettings({ idleThrottleSec: sec })}
+                        className={`rounded border py-1 font-mono-tabular text-[11px] font-semibold ${
+                          settings.idleThrottleSec === sec
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                        }`}
+                      >
+                        {sec === 0 ? 'Off' : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Phase 3: Graphics API Backend (Honest Desktop Engine Setting for Godot 4.8) */}
+            <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Monitor className="h-4 w-4 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                  <span className="text-xs font-bold">
+                    {lang === 'ar' ? 'محرك الرسوميات (Graphics API Backend)' : 'Graphics API Backend'}
+                  </span>
+                </div>
+                <span className="rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" translate="no">
+                  Desktop Engine Setting (Godot 4.8)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5" dir="ltr">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'vulkan', label: 'Vulkan' },
+                    { id: 'd3d12', label: 'D3D12' },
+                    { id: 'metal', label: 'Metal' },
+                    { id: 'opengl3', label: 'OpenGL 3' },
+                  ] as Array<{ id: GraphicsBackend; label: string }>
+                ).map((api) => (
+                  <button
+                    key={api.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ graphicsBackend: api.id })}
+                    className={`rounded-md border py-1.5 font-mono-tabular text-[11px] font-semibold ${
+                      settings.graphicsBackend === api.id
+                        ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                        : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                    }`}
+                  >
+                    {api.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 pt-1 text-[11px] text-[var(--sadeem-muted)] sm:grid-cols-3" dir="ltr">
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">Windows</div>
+                  <div>Vulkan / D3D12 (OpenGL 3 fallback)</div>
+                </div>
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">macOS</div>
+                  <div>Metal (Apple Silicon & Intel)</div>
+                </div>
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">Linux</div>
+                  <div>Vulkan (OpenGL 3 fallback)</div>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -700,6 +890,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     {g}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Phase 3: Cross-Platform Shortcut Profile (Win / macOS / Linux) */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-xs">
+              <div className="flex items-center gap-2">
+                <Laptop className="h-4 w-4 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                <div>
+                  <div className="font-semibold">
+                    {lang === 'ar' ? 'ملف اختصارات نظام التشغيل' : 'OS Shortcut Profile'}
+                  </div>
+                  <div className="font-mono-tabular text-[11px] text-[var(--sadeem-muted)]" dir="ltr">
+                    Detected: {hostOs.toUpperCase()} · Preview: {formatOsShortcut('Ctrl+K / Ctrl+Z / Alt+Drag', activeOs)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5" dir="ltr">
+                {(['auto', 'windows', 'macos', 'linux'] as PlatformOverride[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => onUpdateSettings({ platformOverride: p })}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-semibold capitalize ${
+                      settings.platformOverride === p
+                        ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                        : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                    }`}
+                  >
+                    {p === 'macos' ? 'macOS' : p}
                   </button>
                 ))}
               </div>
@@ -1031,6 +1252,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     })
                   }
                 />
+                <ToggleRow
+                  label={
+                    lang === 'ar'
+                      ? 'الدوران حول العنصر المحدد / نقطة المؤشر (Orbit Around Selection)'
+                      : 'Orbit Around Selection / Cursor Point'
+                  }
+                  hint={
+                    lang === 'ar'
+                      ? 'يثبت محور الدوران تلقائياً على العنصر المحدد كما في Blender.'
+                      : 'Locks orbit pivot cleanly onto the active selection like Blender.'
+                  }
+                  checked={settings.orbitAroundSelection}
+                  onChange={(v) => onUpdateSettings({ orbitAroundSelection: v })}
+                />
+                <ToggleRow
+                  label={
+                    lang === 'ar'
+                      ? 'دعم لوحة اللمس (Trackpad Pan & Pinch-to-Zoom)'
+                      : 'Trackpad Two-Finger Pan & Pinch-to-Zoom'
+                  }
+                  hint={
+                    lang === 'ar'
+                      ? 'لأجهزة macOS وأجهزة اللابتوب بدون زر فأرة أوسط.'
+                      : 'Enables smooth trackpad panning and pinch zooming for macOS & laptops.'
+                  }
+                  checked={settings.trackpadMode}
+                  onChange={(v) => onUpdateSettings({ trackpadMode: v })}
+                />
               </div>
             )}
 
@@ -1283,6 +1532,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{t(lang, 'clearCacheBtn')}</span>
               </button>
             </div>
+
+            {/* Phase 3: UTF-8 Arabic Path Validator */}
+            {(() => {
+              const pathRes = validateArabicSafePath(sampleArabicPath);
+              return (
+                <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold">
+                      {lang === 'ar'
+                        ? 'فاحص المسارات العربية والأحرف العالمية (UTF-8 NFC)'
+                        : 'Arabic / International UTF-8 Path Validator'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        pathRes.valid
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-red-500/15 text-red-400'
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      <span>{pathRes.valid ? (lang === 'ar' ? 'مسار سليم' : 'UTF-8 Valid') : 'Invalid'}</span>
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={sampleArabicPath}
+                    onChange={(e) => setSampleArabicPath(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-3 py-1.5 font-mono-tabular text-xs"
+                  />
+                  <div className="text-[11px] text-[var(--sadeem-muted)]">
+                    {lang === 'ar' ? pathRes.noteAr : pathRes.noteEn}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Phase 3: Desktop Integration & Portable Mode (Godot 4.8 Desktop Settings) */}
+            <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold">
+                  {lang === 'ar' ? 'تكامل سطح المكتب والوضع المحمول' : 'Desktop Integration & Portable Mode'}
+                </span>
+                <span className="rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" translate="no">
+                  Desktop Engine Setting (Godot 4.8)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 py-1 text-[11px] text-[var(--sadeem-muted)] sm:grid-cols-3" dir="ltr">
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">Windows</div>
+                  <div>Explorer Dialogs · .sadeem Registry · Toast</div>
+                </div>
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">macOS</div>
+                  <div>Finder Sheet · UTI Association · Cmd+K</div>
+                </div>
+                <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-2">
+                  <div className="font-bold text-[var(--sadeem-text)]">Linux</div>
+                  <div>XDG Portal · MIME Association · Vulkan</div>
+                </div>
+              </div>
+
+              <ToggleRow
+                label={lang === 'ar' ? 'مربعات حوار الملفات الأصلية للنظام (Native File Dialogs)' : 'Native OS File Dialogs'}
+                hint={lang === 'ar' ? 'يستخدم Explorer / Finder / XDG Portal عند تشغيل Godot 4.8.' : 'Uses Explorer / Finder / XDG Portal in Godot 4.8.'}
+                checked={settings.nativeFileDialogs}
+                onChange={(v) => onUpdateSettings({ nativeFileDialogs: v })}
+              />
+              <ToggleRow
+                label={lang === 'ar' ? 'ربط ملفات .sadeem للفتح المباشر (File Association)' : '.sadeem File Association'}
+                checked={settings.fileAssociationSadeem}
+                onChange={(v) => onUpdateSettings({ fileAssociationSadeem: v })}
+              />
+              <ToggleRow
+                label={lang === 'ar' ? 'إشعارات النظام عند اكتمال التصدير' : 'Desktop Notifications on Export Complete'}
+                checked={settings.desktopNotifications}
+                onChange={(v) => onUpdateSettings({ desktopNotifications: v })}
+              />
+              <ToggleRow
+                label={lang === 'ar' ? 'الوضع المحمول (Portable Mode — ./sadeem_data/)' : 'Portable Mode (./sadeem_data/)'}
+                hint={
+                  lang === 'ar'
+                    ? 'يحفظ الإعدادات والمكتبة والمشاريع بجوار الملف التنفيذي للتشغيل من USB.'
+                    : 'Stores config, library & snapshots alongside executable for USB workflows.'
+                }
+                checked={settings.portableMode}
+                onChange={(v) => onUpdateSettings({ portableMode: v })}
+              />
+            </div>
           </div>
         )}
 
@@ -1383,12 +1724,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-semibold">{t(lang, 'themeLabel')}</div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold">{t(lang, 'themeLabel')}</div>
+                {settings.theme === 'auto' && (
+                  <span className="rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--sadeem-accent-text)]">
+                    {lang === 'ar'
+                      ? `يتبع النظام: ${osPrefersDark ? 'داكن' : 'فاتح'}`
+                      : `Following OS: ${osPrefersDark ? 'Dark' : 'Light'}`}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {(
                   [
-                    { id: 'oled', label: t(lang, 'themeOled') },
+                    {
+                      id: 'auto',
+                      label: lang === 'ar' ? 'تلقائي (النظام)' : 'Auto (OS Sync)',
+                    },
                     { id: 'dark', label: t(lang, 'themeDark') },
+                    { id: 'oled', label: t(lang, 'themeOled') },
                     { id: 'light', label: t(lang, 'themeLight') },
                   ] as Array<{ id: ThemeMode; label: string }>
                 ).map((th) => (
@@ -1396,7 +1750,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     key={th.id}
                     type="button"
                     onClick={() => onUpdateSettings({ theme: th.id })}
-                    className={`rounded-lg py-2 text-xs font-semibold border ${
+                    className={`rounded-lg py-2 px-2 text-xs font-semibold border ${
                       settings.theme === th.id
                         ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
                         : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
@@ -1406,23 +1760,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="text-[11px] text-[var(--sadeem-muted)]">
+                {lang === 'ar'
+                  ? `المظهر الفعّال حالياً: ${resolvedTheme === 'light' ? 'فاتح' : resolvedTheme === 'oled' ? 'OLED أسود' : 'داكن'}`
+                  : `Active resolved theme: ${resolvedTheme.toUpperCase()}`}
+              </div>
             </div>
 
-            <div className="space-y-1.5" dir="ltr">
-              <div className="flex justify-between text-xs">
-                <span className="font-semibold text-[var(--sadeem-text)]">{t(lang, 'uiScaleLabel')}</span>
-                <span className="font-mono-tabular text-[var(--sadeem-muted)]">{settings.uiScalePct}%</span>
+            {/* Phase 3: Independent UI Scale (85%–150%) & Text Scale (90%–140%) + Live Bilingual Preview */}
+            <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold">
+                  {lang === 'ar'
+                    ? 'مقياس الواجهة ومقياس الخط المستقلان (DPI & Accessibility)'
+                    : 'Independent UI Scale & Text Scale (DPI & Accessibility)'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ uiScalePct: 100, textScalePct: 100 })}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2.5 py-1 text-[11px] font-semibold hover:bg-[var(--sadeem-elevated)]"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>{lang === 'ar' ? 'إعادة ضبط (100% / 100%)' : 'Reset Scales (100% / 100%)'}</span>
+                </button>
               </div>
-              <input
-                type="range"
-                min={90}
-                max={125}
-                step={5}
-                value={settings.uiScalePct}
-                onChange={(e) => onUpdateSettings({ uiScalePct: parseInt(e.target.value, 10) })}
-                aria-label={t(lang, 'uiScaleLabel')}
-                className="sadeem-range w-full"
-              />
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs" dir="ltr">
+                  <span className="font-semibold text-[var(--sadeem-text)]">
+                    {lang === 'ar' ? 'مقياس الواجهة (UI Scale)' : 'UI Scale'}
+                  </span>
+                  <span className="font-mono-tabular text-[var(--sadeem-accent-text)]">
+                    {settings.uiScalePct}%
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5" dir="ltr">
+                  {[85, 100, 115, 125, 150].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => onUpdateSettings({ uiScalePct: pct })}
+                      className={`rounded-md border px-2.5 py-1 font-mono-tabular text-[11px] font-semibold ${
+                        settings.uiScalePct === pct
+                          ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                          : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  dir="ltr"
+                  min={85}
+                  max={150}
+                  step={5}
+                  value={settings.uiScalePct}
+                  onChange={(e) => onUpdateSettings({ uiScalePct: parseInt(e.target.value, 10) })}
+                  aria-label="UI Scale"
+                  className="sadeem-range w-full"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs" dir="ltr">
+                  <span className="font-semibold text-[var(--sadeem-text)]">
+                    {lang === 'ar' ? 'مقياس الخط (Text Scale)' : 'Text Scale (Independent)'}
+                  </span>
+                  <span className="font-mono-tabular text-[var(--sadeem-accent-text)]">
+                    {settings.textScalePct}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  dir="ltr"
+                  min={90}
+                  max={140}
+                  step={5}
+                  value={settings.textScalePct}
+                  onChange={(e) => onUpdateSettings({ textScalePct: parseInt(e.target.value, 10) })}
+                  aria-label="Text Scale"
+                  className="sadeem-range w-full"
+                />
+              </div>
+
+              {/* Live Bilingual Preview Card */}
+              <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--sadeem-text)]">
+                    {lang === 'ar'
+                      ? 'معاينة حيّة · فيلا سديم المعاصرة'
+                      : 'Live Preview · Contemporary SADEEM Villa'}
+                  </span>
+                  <span className="rounded-md bg-[#4EB6F2] px-2.5 py-1 text-[11px] font-bold text-[#071A26]">
+                    {lang === 'ar' ? 'زر أساسي · تباين 7:1' : 'Primary CTA · 7:1 Ink'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--sadeem-muted)]">
+                  <span>
+                    {lang === 'ar'
+                      ? 'تباعد الأزرار يتبع UI Scale بينما الخط يتبع Text Scale باستقلالية تامة.'
+                      : 'Button chrome follows UI Scale while typography follows Text Scale cleanly.'}
+                  </span>
+                  <span className="font-mono-tabular text-[var(--sadeem-accent-text)]" dir="ltr">
+                    UI {settings.uiScalePct}% · TXT {settings.textScalePct}% · 24.50 m²
+                  </span>
+                </div>
+              </div>
             </div>
 
             {/* Optional BYOK Gemini Key (Local-Only, Opt-In) */}
@@ -1567,7 +2012,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   SADEEM (سديم) V1.0
                 </div>
                 <div className="font-mono-tabular text-[11px] text-[var(--sadeem-muted)]" translate="no">
-                  com.mirva.sadeem · Build: prototype · Schema 1.1
+                  com.mirva.sadeem · Build: prototype · Schema 1.2
                 </div>
               </div>
             </div>

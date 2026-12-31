@@ -4,28 +4,35 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   AlignHorizontalJustifyStart,
+  BoxSelect,
   Camera,
+  CircleDashed,
   Copy,
   Eye,
   Focus,
   Grid3X3,
   Hand,
   Home,
+  Layers,
   Magnet,
   Move,
   Pipette,
+  Plus,
   RotateCw,
   Ruler,
   Scale,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
   ArchitecturalHotspot,
   ArrayPreviewConfig,
   AudioEmitterItem,
+  ColorGradeState,
   CustomLightItem,
   EnvironmentState,
   FurnitureCatalogItem,
+  IdleThrottleSec,
   InputBindingsConfig,
   InputDeviceKind,
   LangCode,
@@ -33,16 +40,23 @@ import {
   MeasureMode,
   MeasureSnapKind,
   MeasureState,
+  ModalTransformState,
   PaintScope,
   PBRMaterialItem,
   PlacedFurnitureItem,
+  PlatformOs,
   ProjectionMode,
   SavedCameraItem,
+  ScatterAssetId,
+  ScatterConfig,
+  ScatterInstance,
   SceneLevelConfig,
   SceneLevelId,
   SceneNodeInfo,
   SectionBoxState,
   SelectedTarget,
+  SelectionToolMode,
+  ShadingOptions,
   SnapConfig,
   StudioMode,
   TransformMode,
@@ -68,6 +82,14 @@ import {
   generateArrayCopies,
   kelvinToHex,
 } from '../utils/phase2Logic';
+import {
+  buildColorGradeCssFilter,
+  computeModalTransformResult,
+  computeSmartAlignmentGuides,
+  formatOsShortcut,
+  generateScatterBatch,
+  SCATTER_ASSETS,
+} from '../utils/phase3Logic';
 
 export interface Viewport3DHandle {
   resetCameraHome: () => void;
@@ -75,6 +97,7 @@ export interface Viewport3DHandle {
   teleportTo: (x: number, z: number, levelId?: SceneLevelId) => void;
   flyToCamera: (pos: [number, number, number], target: [number, number, number], fov?: number) => void;
   focusNode: (nodeId: string) => void;
+  focusSelected: () => void;
   getCurrentCamera: () => { position: [number, number, number]; target: [number, number, number]; fov: number };
   captureSnapshotDataUrl: (scale?: 1 | 2, includeCredit?: boolean) => string | null;
   zoomToFit: () => void;
@@ -153,6 +176,27 @@ interface Viewport3DProps {
   onGamepadStateChange: (info: { connectedName: string | null; activeDevice: InputDeviceKind }) => void;
   onTelemetry: (tel: ViewportTelemetry) => void;
   onDiagnosticError: (code: string, title: string, message: string, nextStep: string) => void;
+  // Phase 3 Props
+  shading: ShadingOptions;
+  localViewActive: boolean;
+  onExitLocalView: () => void;
+  orbitAroundSelection: boolean;
+  trackpadMode: boolean;
+  selectionTool: SelectionToolMode;
+  onSelectionToolChange: (mode: SelectionToolMode) => void;
+  multiSelectedIds: string[];
+  onMultiSelectIds: (ids: string[]) => void;
+  modalTransform: ModalTransformState | null;
+  scatterConfig: ScatterConfig;
+  scatterInstances: ScatterInstance[];
+  onAddScatterBatch: (batch: ScatterInstance[]) => void;
+  onEraseScatter: (center: [number, number, number], radiusM: number) => void;
+  colorGrade: ColorGradeState;
+  onUpdateColorGrade: (patch: Partial<ColorGradeState>) => void;
+  idleThrottleSec: IdleThrottleSec;
+  onOpenShadingPie: () => void;
+  onOpenQuickAdd: () => void;
+  platformOs: PlatformOs;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -218,6 +262,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
   const [webglLost, setWebglLost] = useState(false);
   const [editingDimWall, setEditingDimWall] = useState<'north' | 'west' | 'east' | 'south' | null>(null);
   const [dimInputValue, setDimInputValue] = useState('');
+  const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [circleCursor, setCircleCursor] = useState<{ x: number; y: number; radius: number } | null>(null);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [activeGuideLabels, setActiveGuideLabels] = useState<string[]>([]);
+  const circleRadiusRef = useRef(46);
 
   const navToolRef = useRef(navTool);
   navToolRef.current = navTool;
@@ -239,6 +288,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     hotspotMarkersGroup: THREE.Group;
     arrayGhostGroup: THREE.Group;
     snapGuidesGroup: THREE.Group;
+    scatterGroup: THREE.Group;
     rainMesh: THREE.LineSegments;
     cloudsGroup: THREE.Group;
     dirLight: THREE.DirectionalLight;
@@ -261,9 +311,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     isSoftwareGl: boolean;
     maxAnisotropy: number;
     adaptiveThrottleLevel: number;
+    markInteraction: () => void;
     requestRender: () => void;
     syncCameras: () => void;
     syncOverrides: () => void;
+    syncShading: () => void;
+    syncScatter: () => void;
     syncFurniture: () => void;
     syncCustomLights: () => void;
     syncAudioAndHotspots: () => void;
@@ -344,6 +397,47 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       const dist = Math.max(3.5, size.length() * 1.35);
       eng.cameraState.goalTarget = center;
       eng.cameraState.goalPos = center.clone().add(new THREE.Vector3(dist * 0.7, dist * 0.45, dist * 0.7));
+      eng.markInteraction();
+      eng.requestRender();
+    },
+    focusSelected() {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const sel = propsRef.current.selectedTarget;
+      let center: THREE.Vector3 | null = null;
+      let dist = 4.5;
+      if (sel.kind === 'furniture' && sel.furnitureId) {
+        const entry = eng.furnitureMap.get(sel.furnitureId);
+        if (entry) {
+          const box = new THREE.Box3().setFromObject(entry.group);
+          center = box.getCenter(new THREE.Vector3());
+          dist = Math.max(2.6, box.getSize(new THREE.Vector3()).length() * 1.8);
+        }
+      } else if (sel.kind === 'light' && sel.lightId) {
+        const lt = propsRef.current.customLights.find((l) => l.id === sel.lightId);
+        if (lt) center = new THREE.Vector3(...lt.position);
+      } else if (sel.kind === 'hotspot' && sel.hotspotId) {
+        const hs = propsRef.current.hotspots.find((h) => h.id === sel.hotspotId);
+        if (hs) center = new THREE.Vector3(...hs.position);
+      } else if (sel.kind === 'audio' && sel.audioId) {
+        const au = propsRef.current.audioEmitters.find((a) => a.id === sel.audioId);
+        if (au) center = new THREE.Vector3(...au.position);
+      } else if (sel.nodeId) {
+        const obj = eng.villa.nodeGroups.get(sel.nodeId);
+        if (obj) {
+          const box = new THREE.Box3().setFromObject(obj);
+          center = box.getCenter(new THREE.Vector3());
+          dist = Math.max(3.4, box.getSize(new THREE.Vector3()).length() * 1.35);
+        }
+      }
+      if (!center) {
+        eng.cameraState.goalPos = new THREE.Vector3(11.6, 6.8, 12.8);
+        eng.cameraState.goalTarget = new THREE.Vector3(0.4, 1.1, 0.2);
+      } else {
+        eng.cameraState.goalTarget = center;
+        eng.cameraState.goalPos = center.clone().add(new THREE.Vector3(dist * 0.65, dist * 0.48, dist * 0.72));
+      }
+      eng.markInteraction();
       eng.requestRender();
     },
     getCurrentCamera() {
@@ -605,6 +699,26 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     snapGuidesGroup.name = 'Snap_Guides_Group';
     scene.add(snapGuidesGroup);
 
+    // Phase 3: InstancedMesh Scatter Foliage/Props Container (Godot MultiMeshInstance3D blueprint)
+    const scatterGroup = new THREE.Group();
+    scatterGroup.name = 'Scatter_MultiMesh_Group';
+    scene.add(scatterGroup);
+
+    // Phase 3: Non-destructive Shading Override Materials (Clay Solid + Blueprint Wireframe)
+    const solidClayMat = new THREE.MeshStandardMaterial({
+      color: '#CBD4DD',
+      roughness: 0.86,
+      metalness: 0.04,
+      clippingPlanes: clipPlanes,
+    });
+    const wireframeMat = new THREE.MeshBasicMaterial({
+      color: '#4EB6F2',
+      wireframe: true,
+      transparent: true,
+      opacity: 0.88,
+      clippingPlanes: clipPlanes,
+    });
+
     // Lightweight Rain Streak Particle Field (Feature 21)
     const rainCount = 340;
     const rainPositions = new Float32Array(rainCount * 6);
@@ -706,10 +820,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     let renderBusy = false;
     let renderDirty = false;
     let lastFrameTime = performance.now();
+    let lastInteractionTime = performance.now();
+    let idleEcoActive = false;
     let fpsAccumulator = 0;
     let fpsFrames = 0;
     let lastTelemetryPush = 0;
     let disposed = false;
+
+    const markInteraction = () => {
+      lastInteractionTime = performance.now();
+      idleEcoActive = false;
+    };
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -1068,7 +1189,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
           const yawDeg = THREE.MathUtils.radToDeg(Math.atan2(lookVec.x, -lookVec.z));
 
           propsRef.current.onTelemetry({
-            fps: clampedFps,
+            fps: idleEcoActive ? Math.min(12, clampedFps) : clampedFps,
             vramMb: approxVram,
             triangles: info.render.triangles,
             drawCalls: info.render.calls,
@@ -1083,13 +1204,28 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
             zoneLabelEn: zone.en,
             zoneLabelAr: zone.ar,
             adaptiveThrottleLevel: engineRef.current?.adaptiveThrottleLevel ?? 0,
+            idleEcoActive,
           });
         }
+
+        const idleSec = propsRef.current.idleThrottleSec;
+        const inActiveWalk =
+          propsRef.current.playMode ||
+          propsRef.current.studioMode === 'walk' ||
+          propsRef.current.tourPlaying;
+        idleEcoActive =
+          !inActiveWalk &&
+          idleSec > 0 &&
+          performance.now() - lastInteractionTime > idleSec * 1000;
 
         const done = () => {
           renderBusy = false;
           if (renderDirty || needsContinuousLoop()) {
-            requestRender();
+            if (idleEcoActive) {
+              frameId = window.setTimeout(() => requestRender(), 84); // ~12 FPS Eco Saver
+            } else {
+              requestRender();
+            }
           }
         };
         if (isSoftwareGl) afterDraw(done);
@@ -1137,6 +1273,125 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
           oldMat.dispose();
         }
       }
+      syncShading();
+      requestRender();
+    };
+
+    // Phase 3: Shading Mode & X-Ray / Backface Culling Synchronizer (Feature 1)
+    const syncShading = () => {
+      const sh = propsRef.current.shading;
+      const side = sh.backfaceCulling ? THREE.FrontSide : THREE.DoubleSide;
+
+      if (sh.mode === 'wireframe') {
+        wireframeMat.opacity = sh.xray ? 0.44 : 0.88;
+        wireframeMat.side = side;
+        scene.overrideMaterial = wireframeMat;
+      } else if (sh.mode === 'solid') {
+        solidClayMat.transparent = sh.xray;
+        solidClayMat.opacity = sh.xray ? 0.42 : 1;
+        solidClayMat.side = side;
+        solidClayMat.needsUpdate = true;
+        scene.overrideMaterial = solidClayMat;
+      } else {
+        scene.overrideMaterial = null;
+        dirLight.castShadow = !isSoftwareGl && sh.mode === 'rendered';
+        const allMeshes = [
+          ...villa.paintableMeshes,
+          ...extraPaintableMeshes,
+          ...Array.from(furnitureMap.values()).flatMap((entry) => entry.meshes),
+        ];
+        for (const mesh of allMeshes) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            const std = m as THREE.MeshStandardMaterial;
+            if (!std) continue;
+            if (std.userData.baseOpacity === undefined) {
+              std.userData.baseOpacity = std.opacity;
+              std.userData.baseTransparent = std.transparent;
+            }
+            if (sh.xray) {
+              std.transparent = true;
+              std.opacity = Math.min(std.userData.baseOpacity, 0.42);
+            } else {
+              std.transparent = Boolean(std.userData.baseTransparent);
+              std.opacity = Number(std.userData.baseOpacity ?? 1);
+            }
+            std.side = side;
+            std.needsUpdate = true;
+          }
+        }
+      }
+      requestRender();
+    };
+
+    // Phase 3: InstancedMesh Scatter Synchronizer (Feature 4 — Godot MultiMeshInstance3D)
+    const syncScatter = () => {
+      while (scatterGroup.children.length > 0) {
+        const child = scatterGroup.children[0] as THREE.InstancedMesh;
+        scatterGroup.remove(child);
+        child.geometry?.dispose();
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+        else (child.material as THREE.Material)?.dispose();
+      }
+      const list = propsRef.current.scatterInstances;
+      if (list.length === 0) {
+        requestRender();
+        return;
+      }
+
+      const byAsset = new Map<ScatterAssetId, ScatterInstance[]>();
+      for (const inst of list) {
+        const arr = byAsset.get(inst.assetId) ?? [];
+        arr.push(inst);
+        byAsset.set(inst.assetId, arr);
+      }
+
+      const dummy = new THREE.Object3D();
+      for (const [assetId, groupItems] of byAsset.entries()) {
+        const def = SCATTER_ASSETS.find((a) => a.id === assetId);
+        let geo: THREE.BufferGeometry;
+        let yOffset = 0.12;
+        if (assetId === 'shrub') {
+          geo = new THREE.DodecahedronGeometry(0.24, 1);
+          yOffset = 0.18;
+        } else if (assetId === 'grass_tuft') {
+          geo = new THREE.ConeGeometry(0.14, 0.34, 6);
+          yOffset = 0.16;
+        } else if (assetId === 'pebble') {
+          geo = new THREE.IcosahedronGeometry(0.09, 0);
+          yOffset = 0.04;
+        } else if (assetId === 'book_stack') {
+          geo = new THREE.BoxGeometry(0.24, 0.08, 0.18);
+          yOffset = 0.04;
+        } else {
+          geo = new THREE.CylinderGeometry(0.12, 0.09, 0.22, 10);
+          yOffset = 0.11;
+        }
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: def?.color ?? '#4B774B',
+          roughness: assetId === 'pebble' ? 0.78 : 0.65,
+          metalness: 0.04,
+          clippingPlanes: clipPlanes,
+        });
+
+        const im = new THREE.InstancedMesh(geo, mat, groupItems.length);
+        im.castShadow = !isSoftwareGl;
+        im.receiveShadow = true;
+        groupItems.forEach((inst, idx) => {
+          dummy.position.set(
+            inst.position[0],
+            inst.position[1] + yOffset * inst.scale,
+            inst.position[2],
+          );
+          dummy.rotation.set(0, THREE.MathUtils.degToRad(inst.yawDeg), 0);
+          dummy.scale.setScalar(inst.scale);
+          dummy.updateMatrix();
+          im.setMatrixAt(idx, dummy.matrix);
+        });
+        im.instanceMatrix.needsUpdate = true;
+        scatterGroup.add(im);
+      }
       requestRender();
     };
 
@@ -1154,10 +1409,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
 
       const levelVis = new Map(propsRef.current.levels.map((l) => [l.id, l.visible]));
       const isoLevel = propsRef.current.isolatedLevelId;
+      const localView = propsRef.current.localViewActive;
+      const sel = propsRef.current.selectedTarget;
+      const multiIds = propsRef.current.multiSelectedIds;
 
       for (const item of propsRef.current.placedFurniture) {
         const lvl = item.levelId ?? 'level_0';
         const levelShown = isoLevel ? lvl === isoLevel : levelVis.get(lvl) ?? true;
+        const localAllowed =
+          !localView ||
+          (sel.kind === 'furniture' && sel.furnitureId === item.id) ||
+          multiIds.includes(item.id);
         const existing = furnitureMap.get(item.id);
         if (existing) {
           existing.group.position.set(...item.position);
@@ -1167,7 +1429,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
             THREE.MathUtils.degToRad(item.rotationDeg[2]),
           );
           existing.group.scale.set(...item.scale);
-          existing.group.visible = item.visible && levelShown;
+          existing.group.visible = item.visible && levelShown && localAllowed;
         } else {
           const cat = catalogLookup.get(item.catalogId);
           if (!cat) continue;
@@ -1179,7 +1441,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
             THREE.MathUtils.degToRad(item.rotationDeg[2]),
           );
           built.group.scale.set(...item.scale);
-          built.group.visible = item.visible && levelShown;
+          built.group.visible = item.visible && levelShown && localAllowed;
           villa.furnitureContainer.add(built.group);
           furnitureMap.set(item.id, built);
         }
@@ -1351,16 +1613,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       requestRender();
     };
 
-    // Feature 12: Magnetic Snap Contact Highlight Line in 3D
+    // Feature 12 + Phase 3 Feature 9: Magnetic Snap & Smart Alignment Guides in 3D
     const syncSnapGuides = () => {
       while (snapGuidesGroup.children.length > 0) {
         snapGuidesGroup.remove(snapGuidesGroup.children[0]);
       }
       if (propsRef.current.playMode || propsRef.current.cleanCapture) {
+        setActiveGuideLabels([]);
         requestRender();
         return;
       }
       const sel = propsRef.current.selectedTarget;
+      const multiIds = propsRef.current.multiSelectedIds;
+
+      // Highlight multi-selected furniture rings
+      for (const id of multiIds) {
+        const it = propsRef.current.placedFurniture.find((f) => f.id === id);
+        if (!it) continue;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.48, 0.56, 24),
+          new THREE.MeshBasicMaterial({ color: '#4EB6F2', transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(it.position[0], it.position[1] + 0.02, it.position[2]);
+        snapGuidesGroup.add(ring);
+      }
+
       if (sel.kind === 'furniture' && sel.furnitureId && propsRef.current.snapConfig.enabled) {
         const item = propsRef.current.placedFurniture.find((f) => f.id === sel.furnitureId);
         if (item) {
@@ -1372,13 +1650,33 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
             opacity: 0.7,
             depthTest: false,
           });
-          // North & West wall clearance guide lines
           const northPts = [new THREE.Vector3(x, y + 0.25, z), new THREE.Vector3(x, y + 0.25, z - clr.distNorthM)];
           const westPts = [new THREE.Vector3(x, y + 0.25, z), new THREE.Vector3(x - clr.distWestM, y + 0.25, z)];
           snapGuidesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(northPts), lineMat));
           snapGuidesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(westPts), lineMat));
 
-          // Floor magnet ring
+          // Phase 3 Smart Alignment Guides (Center Align #4EB6F2 + Equal Spacing #E879A6)
+          const others = propsRef.current.placedFurniture.filter((f) => f.id !== item.id && f.visible);
+          const guides = computeSmartAlignmentGuides(item, others);
+          setActiveGuideLabels(guides.map((g) => g.label));
+          for (const g of guides) {
+            const gMat = new THREE.LineBasicMaterial({
+              color: g.kind === 'equal_spacing' ? '#E879A6' : '#4EB6F2',
+              transparent: true,
+              opacity: 0.92,
+              depthTest: false,
+            });
+            snapGuidesGroup.add(
+              new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([
+                  new THREE.Vector3(...g.from),
+                  new THREE.Vector3(...g.to),
+                ]),
+                gMat,
+              ),
+            );
+          }
+
           const pad = new THREE.Mesh(
             new THREE.RingGeometry(0.45, 0.52, 24),
             new THREE.MeshBasicMaterial({ color: '#4EB6F2', transparent: true, opacity: 0.65, side: THREE.DoubleSide }),
@@ -1386,7 +1684,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
           pad.rotation.x = -Math.PI / 2;
           pad.position.set(x, y + 0.015, z);
           snapGuidesGroup.add(pad);
+        } else {
+          setActiveGuideLabels([]);
         }
+      } else {
+        setActiveGuideLabels([]);
       }
       requestRender();
     };
@@ -1469,10 +1771,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       requestRender();
     };
 
-    // Feature 16: Level & Roof Isolation integrated with Node Visibility
+    // Feature 16 + Phase 3 Local View (/): Level & Node Isolation
     const syncNodeVisibility = () => {
       const isolatedNode = propsRef.current.isolatedNodeId;
       const isoLevel = propsRef.current.isolatedLevelId;
+      const localView = propsRef.current.localViewActive;
+      const sel = propsRef.current.selectedTarget;
       const levelVis = new Map(propsRef.current.levels.map((l) => [l.id, l.visible]));
 
       for (const node of propsRef.current.sceneNodes) {
@@ -1480,7 +1784,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
         if (!obj) continue;
         const lvl = node.levelId ?? 'level_0';
         const levelShown = isoLevel ? lvl === isoLevel : levelVis.get(lvl) ?? true;
-        obj.visible = isolatedNode ? node.id === isolatedNode : node.visible && levelShown;
+        if (localView) {
+          obj.visible = sel.kind === 'surface' && sel.nodeId === node.id;
+        } else {
+          obj.visible = isolatedNode ? node.id === isolatedNode : node.visible && levelShown;
+        }
       }
       syncFurniture();
       requestRender();
@@ -1577,6 +1885,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       hotspotMarkersGroup,
       arrayGhostGroup,
       snapGuidesGroup,
+      scatterGroup,
       rainMesh,
       cloudsGroup,
       dirLight,
@@ -1589,9 +1898,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       isSoftwareGl,
       maxAnisotropy,
       adaptiveThrottleLevel: 0,
+      markInteraction,
       requestRender,
       syncCameras,
       syncOverrides,
+      syncShading,
+      syncScatter,
       syncFurniture,
       syncCustomLights,
       syncAudioAndHotspots,
@@ -1612,6 +1924,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     syncSectionBox();
     syncFurniture();
     syncOverrides();
+    syncShading();
+    syncScatter();
     syncNodeVisibility();
     syncAudioAndHotspots();
     syncArrayGhosts();
@@ -1721,15 +2035,57 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
       });
     };
 
-    let dragMode: 'none' | 'orbit' | 'pan' | 'walk_look' = 'none';
+    let dragMode:
+      | 'none'
+      | 'orbit'
+      | 'pan'
+      | 'walk_look'
+      | 'smooth_zoom'
+      | 'box_select'
+      | 'circle_select'
+      | 'scatter_stroke' = 'none';
     let lastPtrX = 0;
     let lastPtrY = 0;
     let downX = 0;
     let downY = 0;
     let lastMmbClickTime = 0;
     let lastHoverCheck = 0;
+    let lastScatterStrokeTime = 0;
+    let scatterSeedCounter = 1;
+
+    const projectFurnitureToScreen = () => {
+      const r = canvas.getBoundingClientRect();
+      const cam = getActiveCam();
+      return propsRef.current.placedFurniture
+        .filter((f) => f.visible)
+        .map((f) => {
+          const v = new THREE.Vector3(f.position[0], f.position[1] + 0.35, f.position[2]).project(cam);
+          return {
+            id: f.id,
+            x: (v.x * 0.5 + 0.5) * r.width,
+            y: (-v.y * 0.5 + 0.5) * r.height,
+          };
+        });
+    };
+
+    const runScatterAtPointer = (clientX: number, clientY: number, altErase: boolean) => {
+      const hit = getRaycastHit(clientX, clientY);
+      if (!hit) return;
+      const center: [number, number, number] = [hit.point.x, hit.point.y, hit.point.z];
+      const cfg = propsRef.current.scatterConfig;
+      if (altErase || cfg.eraseMode) {
+        propsRef.current.onEraseScatter(center, cfg.radiusM);
+      } else {
+        const norm: [number, number, number] = hit.face?.normal
+          ? [hit.face.normal.x, hit.face.normal.y, hit.face.normal.z]
+          : [0, 1, 0];
+        const batch = generateScatterBatch(center, norm, cfg, scatterSeedCounter++);
+        propsRef.current.onAddScatterBatch(batch);
+      }
+    };
 
     const onPointerDown = (e: PointerEvent) => {
+      markInteraction();
       cameraState.goalPos = null;
       cameraState.goalTarget = null;
       if (propsRef.current.tourPlaying) propsRef.current.onStopTour();
@@ -1750,6 +2106,66 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
         return;
       }
 
+      // Phase 3: Box Select (B) & Circle Select (C)
+      if (e.button === 0 && propsRef.current.selectionTool === 'box') {
+        const r = canvas.getBoundingClientRect();
+        const lx = e.clientX - r.left;
+        const ly = e.clientY - r.top;
+        setBoxRect({ x1: lx, y1: ly, x2: lx, y2: ly });
+        dragMode = 'box_select';
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (e.button === 0 && propsRef.current.selectionTool === 'circle') {
+        dragMode = 'circle_select';
+        canvas.setPointerCapture(e.pointerId);
+        const r = canvas.getBoundingClientRect();
+        const lx = e.clientX - r.left;
+        const ly = e.clientY - r.top;
+        const rad = circleRadiusRef.current;
+        const hits = projectFurnitureToScreen()
+          .filter((pt) => Math.hypot(pt.x - lx, pt.y - ly) <= rad)
+          .map((pt) => pt.id);
+        if (hits.length > 0) {
+          const merged = Array.from(new Set([...propsRef.current.multiSelectedIds, ...hits]));
+          propsRef.current.onMultiSelectIds(merged);
+        }
+        return;
+      }
+      if (e.button === 2 && propsRef.current.selectionTool !== 'none') {
+        propsRef.current.onSelectionToolChange('none');
+        setBoxRect(null);
+        setCircleCursor(null);
+        return;
+      }
+
+      // Phase 3: Scatter Brush Stroke (Furnish -> Scatter)
+      if (e.button === 0 && propsRef.current.studioMode === 'furnish' && propsRef.current.scatterConfig.active) {
+        dragMode = 'scatter_stroke';
+        canvas.setPointerCapture(e.pointerId);
+        lastScatterStrokeTime = performance.now();
+        runScatterAtPointer(e.clientX, e.clientY, e.altKey);
+        return;
+      }
+
+      // Phase 3: Smooth Zoom (Ctrl/Cmd + Drag)
+      if ((e.ctrlKey || e.metaKey) && (e.button === 0 || e.button === 1)) {
+        e.preventDefault();
+        dragMode = 'smooth_zoom';
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // Orbit Around Selection pivot locking
+      const applySelectionOrbitPivot = () => {
+        if (!propsRef.current.orbitAroundSelection) return;
+        const sel = propsRef.current.selectedTarget;
+        if (sel.kind === 'furniture' && sel.furnitureId) {
+          const it = propsRef.current.placedFurniture.find((f) => f.id === sel.furnitureId);
+          if (it) cameraState.target.set(it.position[0], it.position[1] + 0.4, it.position[2]);
+        }
+      };
+
       if (e.button === 1) {
         e.preventDefault();
         const now = performance.now();
@@ -1762,21 +2178,84 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
         }
         lastMmbClickTime = now;
         dragMode = e.shiftKey ? 'orbit' : 'pan';
+        if (dragMode === 'orbit') applySelectionOrbitPivot();
         canvas.setPointerCapture(e.pointerId);
       } else if (e.button === 2) {
         dragMode = e.shiftKey ? 'pan' : 'orbit';
+        if (dragMode === 'orbit') applySelectionOrbitPivot();
         canvas.setPointerCapture(e.pointerId);
       } else if (e.button === 0 && navToolRef.current !== 'auto') {
         dragMode = navToolRef.current;
+        if (dragMode === 'orbit') applySelectionOrbitPivot();
         canvas.setPointerCapture(e.pointerId);
       }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      markInteraction();
       const dx = e.clientX - lastPtrX;
       const dy = e.clientY - lastPtrY;
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
+
+      if (propsRef.current.selectionTool === 'circle') {
+        const r = canvas.getBoundingClientRect();
+        setCircleCursor({
+          x: e.clientX - r.left,
+          y: e.clientY - r.top,
+          radius: circleRadiusRef.current,
+        });
+      }
+
+      if (dragMode === 'box_select') {
+        const r = canvas.getBoundingClientRect();
+        setBoxRect((prev) =>
+          prev ? { ...prev, x2: e.clientX - r.left, y2: e.clientY - r.top } : null,
+        );
+        return;
+      }
+
+      if (dragMode === 'circle_select') {
+        const r = canvas.getBoundingClientRect();
+        const lx = e.clientX - r.left;
+        const ly = e.clientY - r.top;
+        const rad = circleRadiusRef.current;
+        const hits = projectFurnitureToScreen()
+          .filter((pt) => Math.hypot(pt.x - lx, pt.y - ly) <= rad)
+          .map((pt) => pt.id);
+        if (hits.length > 0) {
+          const merged = Array.from(new Set([...propsRef.current.multiSelectedIds, ...hits]));
+          if (merged.length !== propsRef.current.multiSelectedIds.length) {
+            propsRef.current.onMultiSelectIds(merged);
+          }
+        }
+        return;
+      }
+
+      if (dragMode === 'scatter_stroke') {
+        const now = performance.now();
+        if (now - lastScatterStrokeTime > 120) {
+          lastScatterStrokeTime = now;
+          runScatterAtPointer(e.clientX, e.clientY, e.altKey);
+        }
+        return;
+      }
+
+      if (dragMode === 'smooth_zoom') {
+        const factor = Math.exp(dy * 0.008);
+        if (projectionRef.current === 'orthographic') {
+          orthoCam.zoom = THREE.MathUtils.clamp(orthoCam.zoom / factor, 0.35, 5);
+          orthoCam.updateProjectionMatrix();
+        } else {
+          _vec3A.subVectors(cameraState.pos, cameraState.target);
+          const newLen = THREE.MathUtils.clamp(_vec3A.length() * factor, 1.8, 38.0);
+          _vec3A.setLength(newLen);
+          cameraState.pos.copy(cameraState.target).add(_vec3A);
+        }
+        syncCameras();
+        requestRender();
+        return;
+      }
 
       if (dragMode === 'orbit') {
         const sens = 0.0065 * propsRef.current.mouseSensitivity;
@@ -1882,14 +2361,34 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      markInteraction();
       if (e.button === 2 && rmbZoomHeld) {
         rmbZoomHeld = false;
         requestRender();
       }
+      const prevDrag = dragMode;
       const wasDragging = dragMode !== 'none';
       dragMode = 'none';
       if (canvas.hasPointerCapture(e.pointerId)) {
         canvas.releasePointerCapture(e.pointerId);
+      }
+
+      if (prevDrag === 'box_select') {
+        const r = canvas.getBoundingClientRect();
+        const x1 = Math.min(downX - r.left, e.clientX - r.left);
+        const x2 = Math.max(downX - r.left, e.clientX - r.left);
+        const y1 = Math.min(downY - r.top, e.clientY - r.top);
+        const y2 = Math.max(downY - r.top, e.clientY - r.top);
+        const hits = projectFurnitureToScreen()
+          .filter((pt) => pt.x >= x1 && pt.x <= x2 && pt.y >= y1 && pt.y <= y2)
+          .map((pt) => pt.id);
+        propsRef.current.onMultiSelectIds(hits);
+        setBoxRect(null);
+        propsRef.current.onSelectionToolChange('none');
+        return;
+      }
+      if (prevDrag === 'circle_select' || prevDrag === 'scatter_stroke' || prevDrag === 'smooth_zoom') {
+        return;
       }
 
       const movedDist = Math.hypot(e.clientX - downX, e.clientY - downY);
@@ -2016,8 +2515,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      markInteraction();
+      // Adjust Circle Select brush radius with scroll wheel
+      if (propsRef.current.selectionTool === 'circle') {
+        circleRadiusRef.current = Math.max(18, Math.min(140, circleRadiusRef.current + (e.deltaY < 0 ? 8 : -8)));
+        setCircleCursor((prev) => (prev ? { ...prev, radius: circleRadiusRef.current } : null));
+        return;
+      }
+
       cameraState.goalPos = null;
       cameraState.goalTarget = null;
+
+      // Trackpad two-finger pan when trackpadMode is enabled and Shift is held or horizontal delta dominates
+      if (propsRef.current.trackpadMode && !e.ctrlKey && (Math.abs(e.deltaX) > 2 || e.shiftKey)) {
+        const dist = cameraState.pos.distanceTo(cameraState.target);
+        const panScale = dist * 0.0012;
+        const cam = getActiveCam();
+        _right.setFromMatrixColumn(cam.matrixWorld, 0);
+        _up.setFromMatrixColumn(cam.matrixWorld, 1);
+        _vec3B.copy(_right).multiplyScalar(e.deltaX * panScale).addScaledVector(_up, -e.deltaY * panScale);
+        cameraState.pos.add(_vec3B);
+        cameraState.target.add(_vec3B);
+        syncCameras();
+        requestRender();
+        return;
+      }
+
       const factor = e.deltaY > 0 ? 1.1 : 0.91;
       if (projectionRef.current === 'orthographic') {
         orthoCam.zoom = THREE.MathUtils.clamp(orthoCam.zoom / factor, 0.35, 5);
@@ -2214,7 +2737,20 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
   useEffect(() => {
     engineRef.current?.syncFurniture();
     engineRef.current?.syncSnapGuides();
-  }, [props.placedFurniture, props.selectedTarget, props.snapConfig]);
+  }, [props.placedFurniture, props.selectedTarget, props.snapConfig, props.multiSelectedIds, props.localViewActive]);
+
+  useEffect(() => {
+    engineRef.current?.syncShading();
+  }, [props.shading]);
+
+  useEffect(() => {
+    engineRef.current?.syncScatter();
+  }, [props.scatterInstances]);
+
+  useEffect(() => {
+    if (props.selectionTool !== 'circle') setCircleCursor(null);
+    if (props.selectionTool !== 'box') setBoxRect(null);
+  }, [props.selectionTool]);
 
   useEffect(() => {
     engineRef.current?.syncCustomLights();
@@ -2238,13 +2774,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
 
   useEffect(() => {
     engineRef.current?.syncNodeVisibility();
-  }, [props.sceneNodes, props.isolatedNodeId, props.levels, props.isolatedLevelId]);
+  }, [props.sceneNodes, props.isolatedNodeId, props.levels, props.isolatedLevelId, props.localViewActive, props.selectedTarget]);
 
   useEffect(() => {
     engineRef.current?.syncMeasureVisuals();
   }, [props.measureState]);
 
   useEffect(() => {
+    engineRef.current?.markInteraction();
     engineRef.current?.requestRender();
   }, [props.doorOpen, props.tourPlaying, projection, props.playMode]);
 
@@ -2340,14 +2877,191 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
     { key: 'bottom', label: 'BOT', dir: [0, -1, 0.01], transform: 'rotateX(-90deg) translateZ(26px)' },
   ];
 
+  const gradeFilter = buildColorGradeCssFilter(props.colorGrade);
+  const splitActive = props.colorGrade.enabled && props.colorGrade.beforeAfterSplit;
+  const modalPreview = props.modalTransform?.active
+    ? computeModalTransformResult(props.modalTransform)
+    : null;
+
   return (
     <div
       dir="ltr"
       className="relative flex-1 w-full h-full overflow-hidden bg-[#121922] mirva-ui-chrome"
       data-testid="viewport-container"
+      onPointerMove={(e) => {
+        if (!draggingSplit) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        const pct = Math.max(10, Math.min(90, ((e.clientX - r.left) / r.width) * 100));
+        props.onUpdateColorGrade({ splitPositionPct: Math.round(pct) });
+      }}
+      onPointerUp={() => {
+        if (draggingSplit) setDraggingSplit(false);
+      }}
     >
-      {/* Dedicated isolated WebGL canvas mount */}
-      <div ref={mountRef} className="w-full h-full" />
+      {/* Dedicated isolated WebGL canvas mount (Full Color Grade CSS filter when Split is OFF) */}
+      <div
+        ref={mountRef}
+        className="w-full h-full"
+        style={{ filter: props.colorGrade.enabled && !splitActive ? gradeFilter : 'none' }}
+      />
+
+      {/* Phase 3: Adobe Color Grading Vignette & Before/After Real-Time Split Overlay */}
+      {props.colorGrade.enabled && !splitActive && props.colorGrade.vignette > 0 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-30"
+          style={{
+            background: `radial-gradient(circle, transparent 52%, rgba(7, 14, 22, ${(props.colorGrade.vignette / 100).toFixed(2)}) 100%)`,
+          }}
+        />
+      )}
+
+      {splitActive && (
+        <>
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 right-0 z-30"
+            style={{
+              left: `${props.colorGrade.splitPositionPct}%`,
+              backdropFilter: gradeFilter,
+              WebkitBackdropFilter: gradeFilter,
+              background:
+                props.colorGrade.vignette > 0
+                  ? `radial-gradient(circle at 25% 50%, transparent 45%, rgba(7, 14, 22, ${(props.colorGrade.vignette / 100).toFixed(2)}) 100%)`
+                  : undefined,
+            }}
+          />
+          <div
+            role="slider"
+            aria-label="Before / After Color Grade Split Divider"
+            aria-valuemin={10}
+            aria-valuemax={90}
+            aria-valuenow={props.colorGrade.splitPositionPct}
+            tabIndex={0}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDraggingSplit(true);
+            }}
+            style={{ left: `${props.colorGrade.splitPositionPct}%` }}
+            className="absolute top-0 bottom-0 z-50 w-1 -translate-x-1/2 cursor-col-resize bg-[#4EB6F2]"
+          >
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#071A26] bg-[#4EB6F2] px-1.5 py-2 text-[9px] font-bold text-[#071A26] shadow-md">
+              ↔
+            </div>
+          </div>
+          <div className="pointer-events-none absolute bottom-14 left-3 z-50 rounded-md border border-[var(--sadeem-border)] bg-[#0F1419]/90 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#E6EDF3]">
+            BEFORE (RAW)
+          </div>
+          <div className="pointer-events-none absolute bottom-14 right-3 z-50 rounded-md border border-[#35A0E0] bg-[#4EB6F2] px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#071A26]">
+            AFTER (GRADED · {props.colorGrade.splitPositionPct}%)
+          </div>
+        </>
+      )}
+
+      {/* Phase 3: Box Select Marquee (B) & Circle Select Brush (C) */}
+      {boxRect && (
+        <div
+          className="pointer-events-none absolute z-60 border border-[#4EB6F2] bg-[#4EB6F2]/18"
+          style={{
+            left: Math.min(boxRect.x1, boxRect.x2),
+            top: Math.min(boxRect.y1, boxRect.y2),
+            width: Math.abs(boxRect.x2 - boxRect.x1),
+            height: Math.abs(boxRect.y2 - boxRect.y1),
+          }}
+        />
+      )}
+      {circleCursor && props.selectionTool === 'circle' && (
+        <div
+          className="pointer-events-none absolute z-60 rounded-full border-2 border-dashed border-[#4EB6F2] bg-[#4EB6F2]/10"
+          style={{
+            left: circleCursor.x - circleCursor.radius,
+            top: circleCursor.y - circleCursor.radius,
+            width: circleCursor.radius * 2,
+            height: circleCursor.radius * 2,
+          }}
+        />
+      )}
+
+      {/* Phase 3: Local View (/) Active Banner */}
+      {!suppressAuthoringOverlays && props.localViewActive && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-60 flex items-center gap-2 rounded-lg border border-[#35A0E0] bg-[#4EB6F2] px-3 py-1 text-xs font-bold text-[#071A26] shadow-md">
+          <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{lang === 'ar' ? 'العزل المؤقت نشط (Local View /)' : 'Local View Active (/)'}</span>
+          <button
+            type="button"
+            onClick={props.onExitLocalView}
+            className="rounded bg-[#071A26]/15 px-2 py-0.5 text-[11px] font-bold text-[#071A26] hover:bg-[#071A26]/25"
+          >
+            {lang === 'ar' ? 'خروج (/)' : 'Exit (/)'}
+          </button>
+        </div>
+      )}
+
+      {/* Phase 3: Modal Numeric Transform HUD (G/R/S + X/Y/Z + Signed Value) */}
+      {!suppressAuthoringOverlays && props.modalTransform?.active && (
+        <div
+          dir="ltr"
+          className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-60 flex items-center gap-2 rounded-lg border border-[#35A0E0] bg-[#0F1419]/95 px-3.5 py-1.5 font-mono-tabular text-xs text-[#E6EDF3] shadow-lg"
+        >
+          <span className="rounded bg-[#4EB6F2] px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-[#071A26]">
+            {props.modalTransform.mode === 'translate'
+              ? 'MOVE (G)'
+              : props.modalTransform.mode === 'rotate'
+                ? 'ROTATE (R)'
+                : 'SCALE (S)'}
+          </span>
+          <span className="font-bold text-[#4EB6F2]">
+            Axis: {props.modalTransform.axisLock.toUpperCase()}
+          </span>
+          <span className="text-white font-bold">
+            {props.modalTransform.typedBuffer || '0'}
+            {props.modalTransform.mode === 'translate'
+              ? ' m'
+              : props.modalTransform.mode === 'rotate'
+                ? '°'
+                : '×'}
+          </span>
+          {modalPreview?.numericValue !== null && (
+            <span className="text-[11px] text-emerald-400">✓ Ready</span>
+          )}
+          <span className="text-[10px] text-[#93A2B2]">X/Y/Z Lock · Enter Apply · Esc Cancel</span>
+        </div>
+      )}
+
+      {/* Phase 3: Smart Alignment / Equal Spacing Floating Indicator */}
+      {!suppressAuthoringOverlays && activeGuideLabels.length > 0 && (
+        <div
+          dir="ltr"
+          className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-60 flex flex-wrap items-center gap-1.5"
+        >
+          {activeGuideLabels.map((lbl, idx) => (
+            <span
+              key={`${lbl}_${idx}`}
+              className={`rounded-md border px-2 py-0.5 font-mono-tabular text-[10px] font-bold shadow ${
+                lbl.includes('|')
+                  ? 'border-[#E879A6] bg-[#24121D]/92 text-[#F9A8D4]'
+                  : 'border-[#4EB6F2] bg-[#0F1419]/92 text-[#4EB6F2]'
+              }`}
+            >
+              {lbl}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Phase 3: Scatter Brush Active Pill */}
+      {!suppressAuthoringOverlays && studioMode === 'furnish' && props.scatterConfig.active && (
+        <div
+          dir="ltr"
+          className="pointer-events-none absolute top-14 right-24 z-60 flex items-center gap-2 rounded-lg border border-[#35A0E0] bg-[#4EB6F2] px-2.5 py-1 text-[11px] font-bold text-[#071A26] shadow"
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>
+            {props.scatterConfig.eraseMode
+              ? 'Scatter Eraser'
+              : `Scatter Brush · ${props.scatterConfig.assetId}`}
+            {' · '}R={props.scatterConfig.radiusM.toFixed(1)}m · Alt+Drag Erase
+          </span>
+        </div>
+      )}
 
       {webglLost && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[var(--sadeem-base)] p-6 text-center">
@@ -2906,11 +3620,62 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(fu
             <Focus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Fit</span>
           </button>
+          <div className="mx-0.5 h-4 w-px bg-[var(--sadeem-border)]" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={props.onOpenShadingPie}
+            title="Shading Pie Menu (Z)"
+            className={`flex items-center gap-1 rounded px-2 py-1 font-mono-tabular text-[10px] font-semibold ${
+              props.shading.mode !== 'rendered' || props.shading.xray
+                ? 'bg-[#4EB6F2] text-[#071A26]'
+                : 'text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]'
+            }`}
+          >
+            <Layers className="h-3 w-3" aria-hidden="true" />
+            <span className="capitalize">{props.shading.mode.replace('_', ' ')} (Z)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              props.onSelectionToolChange(props.selectionTool === 'box' ? 'none' : 'box')
+            }
+            title="Box Select (B)"
+            className={`flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-semibold ${
+              props.selectionTool === 'box'
+                ? 'bg-[#4EB6F2] text-[#071A26]'
+                : 'text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]'
+            }`}
+          >
+            <BoxSelect className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              props.onSelectionToolChange(props.selectionTool === 'circle' ? 'none' : 'circle')
+            }
+            title="Circle Select (C)"
+            className={`flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-semibold ${
+              props.selectionTool === 'circle'
+                ? 'bg-[#4EB6F2] text-[#071A26]'
+                : 'text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]'
+            }`}
+          >
+            <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={props.onOpenQuickAdd}
+            title="Quick Add Menu (Shift+A)"
+            className="flex items-center gap-0.5 rounded px-1.5 py-1 font-mono-tabular text-[10px] font-semibold text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            <span>Add</span>
+          </button>
           <span
-            className="hidden sm:inline px-2 text-[10px] font-mono-tabular text-[var(--sadeem-muted)]"
+            className="hidden xl:inline px-1.5 text-[10px] font-mono-tabular text-[var(--sadeem-muted)]"
             translate="no"
           >
-            MMB Pan · Shift+MMB Orbit
+            {formatOsShortcut('MMB Pan · Shift+MMB Orbit · Ctrl+Drag Zoom', props.platformOs)}
           </span>
         </div>
       )}

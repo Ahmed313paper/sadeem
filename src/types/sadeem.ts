@@ -1,4 +1,7 @@
-export type ThemeMode = 'dark' | 'oled' | 'light';
+export type ThemeMode = 'auto' | 'dark' | 'oled' | 'light';
+export type ResolvedThemeMode = 'dark' | 'oled' | 'light';
+export type PlatformOs = 'windows' | 'macos' | 'linux';
+export type PlatformOverride = 'auto' | PlatformOs;
 export type LangCode = 'ar' | 'en';
 export type UnitSystem = 'm' | 'cm';
 export type AreaUnitSystem = 'm2' | 'ft2';
@@ -11,7 +14,104 @@ export type LightingPreset = 'morning' | 'day' | 'evening' | 'night';
 export type TonemapMode = 'AgX' | 'ACES';
 export type ProjectionMode = 'perspective' | 'orthographic';
 export type BottomDockTab = 'materials' | 'furniture' | 'cameras';
-export type FurnishSubTab = 'furniture' | 'lights' | 'audio' | 'hotspots';
+export type FurnishSubTab = 'furniture' | 'lights' | 'audio' | 'hotspots' | 'scatter';
+export type ShadingMode = 'wireframe' | 'solid' | 'material_preview' | 'rendered';
+export type SelectionToolMode = 'none' | 'box' | 'circle';
+export type OutlinerColorTag = 'none' | 'sky' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate';
+export type WorkspacePresetId = 'paint_materials' | 'furnish_stage' | 'arch_review' | 'render_capture';
+export type ScatterAssetId = 'shrub' | 'grass_tuft' | 'pebble' | 'book_stack' | 'mini_pot';
+export type GraphicsBackend = 'auto' | 'vulkan' | 'd3d12' | 'metal' | 'opengl3';
+export type TextureCap = '1k_safe' | '2k_balanced' | 'original';
+export type VramBudgetGb = 0 | 2 | 3 | 4 | 6;
+export type IdleThrottleSec = 0 | 5 | 10 | 30;
+
+export interface ShadingOptions {
+  mode: ShadingMode;
+  xray: boolean;
+  backfaceCulling: boolean;
+}
+
+export interface ModalTransformState {
+  active: boolean;
+  mode: TransformMode;
+  axisLock: 'free' | 'x' | 'y' | 'z' | 'yz' | 'xz' | 'xy';
+  typedBuffer: string;
+  targetKind: 'furniture' | 'light' | 'hotspot';
+  targetId: string;
+  originPos: [number, number, number];
+  originRotDeg: [number, number, number];
+  originScale: [number, number, number];
+}
+
+export interface ScatterConfig {
+  active: boolean;
+  assetId: ScatterAssetId;
+  radiusM: number;
+  density: number; // 1..10 per stroke
+  minScale: number;
+  maxScale: number;
+  randomYaw: boolean;
+  alignToNormal: boolean;
+  eraseMode: boolean;
+}
+
+export interface ScatterInstance {
+  id: string;
+  assetId: ScatterAssetId;
+  position: [number, number, number];
+  yawDeg: number;
+  scale: number;
+  normal: [number, number, number];
+}
+
+export interface ColorGradePreset {
+  id: string;
+  nameEn: string;
+  nameAr: string;
+  exposure: number; // -1..1
+  contrast: number; // -50..50
+  highlights: number; // -50..50
+  shadows: number; // -50..50
+  clarity: number; // 0..50
+  whiteBalance: number; // -50..50 (cool..warm)
+  tint: number; // -50..50 (green..magenta)
+  saturation: number; // -50..50
+  vignette: number; // 0..60
+}
+
+export interface ColorGradeState extends ColorGradePreset {
+  enabled: boolean;
+  presetId: string;
+  beforeAfterSplit: boolean;
+  splitPositionPct: number; // 10..90
+  customPresets: ColorGradePreset[];
+}
+
+export interface WorkspaceLayout {
+  outlinerW: number;
+  inspectorW: number;
+  dockH: number;
+  showOutliner: boolean;
+  showInspector: boolean;
+  showDock: boolean;
+}
+
+export interface PreflightIssue {
+  id: string;
+  severity: 'error' | 'warning' | 'ok';
+  titleEn: string;
+  titleAr: string;
+  detailEn: string;
+  detailAr: string;
+  fixLabelEn?: string;
+  fixLabelAr?: string;
+  fixAction?:
+    | { type: 'focus_node'; nodeId: string }
+    | { type: 'open_health' }
+    | { type: 'open_materials' }
+    | { type: 'open_relink' }
+    | { type: 'open_settings'; subPage: SettingsSubPage };
+}
 
 export type MaterialCategoryId =
   | 'plaster_walls'
@@ -500,17 +600,28 @@ export interface AppSettings {
   renderScale: 75 | 100;
   adaptiveFpsGuard: boolean;
   adaptiveFpsTarget: 24 | 30 | 45;
+  vramBudgetGb: VramBudgetGb;
+  textureCap: TextureCap;
+  idleThrottleSec: IdleThrottleSec;
+  graphicsBackend: GraphicsBackend;
   // Navigation & Controls
   defaultNavMode: 'revit' | 'walkthrough';
   mouseSensitivity: number;
   zoomSpeed: number;
   invertY: boolean;
   eyeHeightM: number;
+  orbitAroundSelection: boolean;
+  trackpadMode: boolean;
+  platformOverride: PlatformOverride;
   inputBindings: InputBindingsConfig;
   // Paths & Storage
   libraryPath: string;
   screenshotPath: string;
   autoSaveIntervalMin: 0 | 2 | 5 | 10;
+  nativeFileDialogs: boolean;
+  fileAssociationSadeem: boolean;
+  desktopNotifications: boolean;
+  portableMode: boolean;
   // Audio
   audioMasterMute: boolean;
   volFootsteps: number;
@@ -523,6 +634,7 @@ export interface AppSettings {
   theme: ThemeMode;
   units: UnitSystem;
   uiScalePct: number;
+  textScalePct: number;
   geminiApiKey: string;
   // Updates
   autoCheckUpdates: boolean;
@@ -582,10 +694,11 @@ export interface ViewportTelemetry {
   zoneLabelEn?: string;
   zoneLabelAr?: string;
   adaptiveThrottleLevel?: number; // 0 = off, 1..4 throttled
+  idleEcoActive?: boolean;
 }
 
 export interface SadeemProjectFile {
-  schema_version: '1.1';
+  schema_version: '1.2';
   app: 'com.mirva.sadeem';
   project_name: string;
   source_glb: {
@@ -748,5 +861,50 @@ export interface SadeemProjectFile {
     version: string;
     default_quality: string;
     mode: string;
+  };
+  ui_prefs: {
+    theme_mode: ThemeMode;
+    language: LangCode;
+    ui_scale: number;
+    text_scale: number;
+    platform_glyphs: PlatformOverride;
+  };
+  workspaces: {
+    active: WorkspacePresetId;
+    layouts: Record<WorkspacePresetId, WorkspaceLayout>;
+  };
+  scatter_groups: Array<{
+    asset_id: ScatterAssetId;
+    godot_node: 'MultiMeshInstance3D';
+    instance_count: number;
+    instances: Array<{ pos: [number, number, number]; yaw_deg: number; scale: number }>;
+  }>;
+  adjustments: {
+    enabled: boolean;
+    preset_id: string;
+    exposure: number;
+    contrast: number;
+    highlights: number;
+    shadows: number;
+    clarity: number;
+    white_balance: number;
+    tint: number;
+    saturation: number;
+    vignette: number;
+  };
+  outliner_tags: Record<string, OutlinerColorTag>;
+  desktop_settings: {
+    graphics_backend: GraphicsBackend;
+    vram_cap_gb: VramBudgetGb;
+    texture_cap: TextureCap;
+    idle_fps: number;
+    portable_mode: boolean;
+    native_file_dialogs: boolean;
+    file_association_sadeem: boolean;
+  };
+  preflight_snapshot: {
+    errors: number;
+    warnings: number;
+    passed: number;
   };
 }
