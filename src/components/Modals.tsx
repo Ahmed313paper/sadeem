@@ -6,6 +6,8 @@ import {
   Download,
   FileJson,
   FolderPlus,
+  KeyRound,
+  Loader2,
   Sparkles,
   Upload,
   Wand2,
@@ -22,6 +24,7 @@ import {
 import { t } from '../i18n/translations';
 import { MATERIAL_CATEGORIES } from '../data/materials';
 import { autoMapRevitSurface } from '../utils/projectLogic';
+import { BlenderBridgeCard } from './Phase2Modals';
 
 interface JsonModalProps {
   lang: LangCode;
@@ -97,8 +100,9 @@ export const ProjectJsonModal: React.FC<JsonModalProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sadeem-border)] px-5 py-3.5">
           <span className="font-mono-tabular text-[11px] text-[var(--sadeem-muted)]" dir="ltr">
-            schema_version: 1.0 · overrides: {projectJson.material_overrides.length} · furniture:{' '}
-            {projectJson.placed_furniture.length}
+            schema_version: {projectJson.schema_version} · overrides: {projectJson.material_overrides.length} ·
+            furniture: {projectJson.placed_furniture.length} · lights: {projectJson.custom_lights.length} ·
+            audio: {projectJson.audio_emitters.length} · hotspots: {projectJson.hotspots.length}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -132,8 +136,9 @@ interface ImportProjectModalProps {
   lang: LangCode;
   mode: 'glb' | 'sadeem';
   onClose: () => void;
-  onImportGlb: (name: string, fileName: string, sizeMb: number) => void;
+  onImportGlb: (name: string, fileName: string, sizeMb: number, file?: File) => void;
   onImportSadeemJson: (parsed: SadeemProjectFile) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
@@ -142,9 +147,11 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
   onClose,
   onImportGlb,
   onImportSadeemJson,
+  onNotify,
 }) => {
   const [projectName, setProjectName] = useState(mode === 'glb' ? 'New_Villa_Study' : '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [blenderSourceFile, setBlenderSourceFile] = useState<string | null>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -152,17 +159,23 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
     setErrorMsg(null);
 
     if (mode === 'glb') {
-      if (!file.name.toLowerCase().endsWith('.glb') && !file.name.toLowerCase().endsWith('.gltf')) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.obj') || lower.endsWith('.fbx')) {
+        // Feature 7: Honest Blender Headless Conversion Bridge for .obj / .fbx
+        setBlenderSourceFile(file.name);
+        return;
+      }
+      if (!lower.endsWith('.glb') && !lower.endsWith('.gltf')) {
         setErrorMsg(
           lang === 'ar'
-            ? 'يرجى اختيار ملف بصيغة .glb أو .gltf صالحة.'
-            : 'Please select a valid .glb or .gltf file.',
+            ? 'يرجى اختيار ملف بصيغة .glb أو .gltf (أو .obj/.fbx لتوليد جسر Blender).'
+            : 'Please select a valid .glb / .gltf file (or .obj / .fbx for the Blender Headless Bridge).',
         );
         return;
       }
       const cleanName = projectName.trim() || file.name.replace(/\.(glb|gltf)$/i, '');
       const sizeMb = Math.max(0.2, Number((file.size / (1024 * 1024)).toFixed(1)));
-      onImportGlb(cleanName, file.name, sizeMb);
+      onImportGlb(cleanName, file.name, sizeMb, file);
       onClose();
     } else {
       const reader = new FileReader();
@@ -193,7 +206,7 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
       aria-modal="true"
       aria-label={t(lang, 'importModalTitle')}
     >
-      <div className="z-110 w-full max-w-md rounded-2xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5 shadow-2xl space-y-4">
+      <div className="z-110 w-full max-w-lg rounded-2xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Upload className="h-4 w-4 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
@@ -226,29 +239,41 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
           </div>
         )}
 
-        <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--sadeem-accent)]/60 bg-[var(--sadeem-base)] px-4 py-7 text-center hover:bg-[var(--sadeem-elevated)]">
+        <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--sadeem-accent)]/60 bg-[var(--sadeem-base)] px-4 py-6 text-center hover:bg-[var(--sadeem-elevated)]">
           <FolderPlus className="h-7 w-7 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
           <span className="text-xs font-semibold">
             {mode === 'glb'
               ? lang === 'ar'
-                ? 'اختر ملف مجسم معماري (.glb / .gltf)'
-                : 'Select Architectural Model (.glb / .gltf)'
+                ? 'استيراد مجسم فوري (.glb / .gltf) أو تحويل (.obj / .fbx)'
+                : 'Import Native 3D (.glb / .gltf) or Convert (.obj / .fbx)'
               : lang === 'ar'
                 ? 'اختر ملف مشروع سديم (.sadeem / .json)'
                 : 'Select SADEEM Project (.sadeem / .json)'}
           </span>
           <span className="text-[11px] text-[var(--sadeem-muted)]">
-            {lang === 'ar'
-              ? 'تبقى ملفاتك محلية على جهازك بالكامل.'
-              : 'Processed 100% locally — never uploaded.'}
+            {mode === 'glb'
+              ? lang === 'ar'
+                ? 'تُحمَّل ملفات GLB مباشرة داخل Three.js GLTFLoader محلياً بدون رفع سحابي.'
+                : 'GLB/GLTF loads directly inside local Three.js GLTFLoader — never uploaded.'
+              : lang === 'ar'
+                ? 'تبقى ملفاتك محلية على جهازك بالكامل.'
+                : 'Processed 100% locally — never uploaded.'}
           </span>
           <input
             type="file"
-            accept={mode === 'glb' ? '.glb,.gltf' : '.sadeem,.json'}
+            accept={mode === 'glb' ? '.glb,.gltf,.obj,.fbx' : '.sadeem,.json'}
             onChange={handleFileChange}
             className="hidden"
           />
         </label>
+
+        {mode === 'glb' && blenderSourceFile && (
+          <BlenderBridgeCard
+            lang={lang}
+            sourceFileName={blenderSourceFile}
+            onNotify={(m) => onNotify?.(m)}
+          />
+        )}
 
         {errorMsg && (
           <div className="rounded-lg border border-[var(--sadeem-danger)]/50 bg-[var(--sadeem-danger)]/10 p-2.5 text-xs text-[var(--sadeem-danger)]">
@@ -257,25 +282,40 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
         )}
 
         {mode === 'glb' && (
-          <div className="flex items-center justify-between border-t border-[var(--sadeem-border)] pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sadeem-border)] pt-3">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-lg px-3 py-1.5 text-xs text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
+              onClick={() => setBlenderSourceFile(blenderSourceFile ? null : 'Revit_Export_Model.fbx')}
+              className="text-[11px] font-semibold text-[var(--sadeem-accent-text)] hover:underline"
             >
-              {t(lang, 'cancel')}
+              {blenderSourceFile
+                ? lang === 'ar'
+                  ? 'إخفاء جسر Blender'
+                  : 'Hide Blender Bridge'
+                : lang === 'ar'
+                  ? 'تحويل .FBX / .OBJ عبر جسر Blender'
+                  : 'Convert .FBX / .OBJ via Blender Bridge'}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                const nm = projectName.trim() || 'New_Villa_Study';
-                onImportGlb(nm, `${nm}.glb`, 36.4);
-                onClose();
-              }}
-              className="rounded-lg bg-[#4EB6F2] px-4 py-1.5 text-xs font-bold text-[#071A26] hover:bg-[#64C2F6]"
-            >
-              {lang === 'ar' ? 'إنشاء مشروع محلي سريع' : 'Create Local Prototype Project'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg px-3 py-1.5 text-xs text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nm = projectName.trim() || 'New_Villa_Study';
+                  onImportGlb(nm, `${nm}.glb`, 36.4);
+                  onClose();
+                }}
+                className="rounded-lg bg-[#4EB6F2] px-4 py-1.5 text-xs font-bold text-[#071A26] hover:bg-[#64C2F6]"
+              >
+                {lang === 'ar' ? 'إنشاء مشروع محلي سريع' : 'Create Local Prototype Project'}
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -299,7 +339,7 @@ export const ImportPbrModal: React.FC<PbrImportModalProps> = ({
   const [category, setCategory] = useState<MaterialCategoryId>('stone_marble');
   const [baseColor, setBaseColor] = useState('#CFC2AE');
   const [roughness, setRoughness] = useState(0.45);
-  const [metalness, setMetalness] = useState(0.0);
+  const [metalness] = useState(0.0);
   const [detectedMaps, setDetectedMaps] = useState<string[]>([
     'travertine_diff_2k.png',
     'travertine_rough_2k.png',
@@ -328,7 +368,12 @@ export const ImportPbrModal: React.FC<PbrImportModalProps> = ({
       roughness,
       metalness,
       normalStrength: 0.3,
-      pattern: category === 'metals' ? 'metal_brushed' : category === 'wood_parquet' ? 'wood_planks' : 'travertine',
+      pattern:
+        category === 'metals'
+          ? 'metal_brushed'
+          : category === 'wood_parquet'
+            ? 'wood_planks'
+            : 'travertine',
       defaultUvScale: [2.0, 2.0],
       triplanarDefault: true,
       revitKeywords: [nameEn.toLowerCase()],
@@ -474,11 +519,19 @@ export const ImportPbrModal: React.FC<PbrImportModalProps> = ({
   );
 };
 
+interface AutoMapProposal {
+  node: SceneNodeInfo;
+  material: PBRMaterialItem;
+  source: 'offline_rule' | 'gemini_byok';
+  reason?: string;
+}
+
 interface AutoMapModalProps {
   lang: LangCode;
   nodes: SceneNodeInfo[];
   materials: PBRMaterialItem[];
-  hasByokKey: boolean;
+  geminiApiKey: string;
+  onOpenByokSettings?: () => void;
   onClose: () => void;
   onApplyAutoMap: (mappings: Array<{ node: SceneNodeInfo; material: PBRMaterialItem }>) => void;
 }
@@ -487,34 +540,154 @@ export const AutoMapRevitModal: React.FC<AutoMapModalProps> = ({
   lang,
   nodes,
   materials,
-  hasByokKey,
+  geminiApiKey,
+  onOpenByokSettings,
   onClose,
   onApplyAutoMap,
 }) => {
-  const [aiPreviewNote, setAiPreviewNote] = useState<string | null>(null);
-
-  const proposed = nodes
-    .filter((n) => n.group === 'architecture' || n.group === 'doors_windows')
-    .map((node) => ({
+  const targetNodes = nodes.filter((n) => n.group === 'architecture' || n.group === 'doors_windows');
+  const [proposals, setProposals] = useState<AutoMapProposal[]>(() =>
+    targetNodes.map((node) => ({
       node,
       material: autoMapRevitSurface(`${node.id} ${node.materialSlot}`, materials) ?? materials[0],
-    }));
+      source: 'offline_rule',
+    })),
+  );
+  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    targetNodes.forEach((n) => {
+      init[n.id] = true;
+    });
+    return init;
+  });
+  const [aiStatus, setAiStatus] = useState<{
+    loading: boolean;
+    tone: 'info' | 'success' | 'error';
+    message: string;
+  } | null>(null);
 
-  const handleAiTagPreview = () => {
-    if (!hasByokKey) {
-      setAiPreviewNote(
-        lang === 'ar'
-          ? 'لم يتم إدخال مفتاح Gemini API (BYOK) في الإعدادات. تُستخدم قواعد التعيين المحلية الفورية بدلاً من ذلك.'
-          : 'No Gemini API Key (BYOK) configured in Settings. Local rule-based Revit mapper is active and ready offline.',
-      );
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  // Feature 30: Real opt-in BYOK Gemini REST call sending ONLY sanitized text metadata
+  const handleRunByokGemini = async () => {
+    const trimmedKey = geminiApiKey.trim();
+    if (!trimmedKey) {
+      setAiStatus({
+        loading: false,
+        tone: 'info',
+        message:
+          lang === 'ar'
+            ? 'لا يوجد مفتاح Gemini API (BYOK) محفوظ محلياً. أدخل مفتاحك في الإعدادات → الواجهة، أو استخدم التعيين المحلي الفوري بدون إنترنت.'
+            : 'No local BYOK Gemini API key configured. Enter your key in Settings → Interface, or apply the offline rule-based mappings below.',
+      });
       return;
     }
-    setAiPreviewNote(
-      lang === 'ar'
-        ? 'تم التحقق من المفتاح المحلي — الوسم الذكي جاهز لتحليل أسماء Revit المخصصة دون تعديل ملف GLB.'
-        : 'Local BYOK key verified — Smart surface tagging matched architectural slots cleanly.',
-    );
+
+    setAiStatus({
+      loading: true,
+      tone: 'info',
+      message:
+        lang === 'ar'
+          ? 'جاري إرسال أسماء العقد وخانات الخامات النصية فقط إلى Gemini 2.5 Flash...'
+          : 'Sending sanitized node names & slot metadata (text-only) to Gemini 2.5 Flash...',
+    });
+
+    try {
+      const sanitizedNodes = targetNodes.map((n) => ({
+        node_id: n.id,
+        revit_category: n.revitCategory ?? 'Generic Model',
+        material_slot: n.materialSlot,
+      }));
+      const catalogSummary = materials.map((m) => ({
+        id: m.id,
+        name: m.nameEn,
+        category: m.category,
+      }));
+
+      const prompt = [
+        'You are an architectural PBR material assignment assistant for SADEEM (Godot 4.8).',
+        'Map each architectural node to the most realistic PBR material ID from the provided catalog.',
+        'Return ONLY valid JSON array of objects: [{"node_id":"...","material_id":"...","reason":"short 5-word reason"}].',
+        `Nodes: ${JSON.stringify(sanitizedNodes)}`,
+        `Catalog: ${JSON.stringify(catalogSummary)}`,
+      ].join('\n');
+
+      const res = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': trimmedKey,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.2,
+            },
+          }),
+        },
+      );
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140) || 'Gemini API rejected request.'}`);
+      }
+
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '[]';
+      const parsed = JSON.parse(rawText) as Array<{
+        node_id: string;
+        material_id: string;
+        reason?: string;
+      }>;
+
+      const matMap = new Map(materials.map((m) => [m.id, m]));
+      let updatedCount = 0;
+
+      setProposals((prev) =>
+        prev.map((item) => {
+          const hit = parsed.find((p) => p.node_id === item.node.id);
+          const matchedMat = hit ? matMap.get(hit.material_id) : undefined;
+          if (hit && matchedMat) {
+            updatedCount++;
+            return {
+              node: item.node,
+              material: matchedMat,
+              source: 'gemini_byok',
+              reason: hit.reason,
+            };
+          }
+          return item;
+        }),
+      );
+
+      setAiStatus({
+        loading: false,
+        tone: 'success',
+        message:
+          lang === 'ar'
+            ? `اقترح Gemini 2.5 Flash تعيين ${updatedCount} خامات معمارية. راجع الفروقات واختر ما تريد تطبيقه.`
+            : `Gemini 2.5 Flash proposed ${updatedCount} architectural material mappings. Review & approve selectively below.`,
+      });
+    } catch (err) {
+      setAiStatus({
+        loading: false,
+        tone: 'error',
+        message:
+          lang === 'ar'
+            ? `تعذر الاتصال بـ Gemini API (${err instanceof Error ? err.message : 'خطأ شبكة'}). التعيين المحلي بدون إنترنت ما زال جاهزاً.`
+            : `Gemini BYOK request failed (${err instanceof Error ? err.message : 'network error'}). Offline rule-based mapper remains ready.`,
+      });
+    }
   };
+
+  const selectedProposals = proposals.filter((p) => checkedIds[p.node.id]);
 
   return (
     <div
@@ -523,11 +696,18 @@ export const AutoMapRevitModal: React.FC<AutoMapModalProps> = ({
       aria-modal="true"
       aria-label={t(lang, 'autoMapTitle')}
     >
-      <div className="z-110 flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] shadow-2xl text-xs">
+      <div className="z-110 flex max-h-[84vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] shadow-2xl text-xs">
         <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] px-5 py-4">
           <div className="flex items-center gap-2">
             <Wand2 className="h-4 w-4 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
-            <h2 className="text-sm font-bold">{t(lang, 'autoMapTitle')}</h2>
+            <div>
+              <h2 className="text-sm font-bold">{t(lang, 'autoMapTitle')}</h2>
+              <p className="text-[11px] text-[var(--sadeem-muted)]">
+                {lang === 'ar'
+                  ? 'معاينة فروقات التعيين — تعمل محلياً بدون إنترنت أو اختيارياً بمفتاح Gemini BYOK (بيانات نصية فقط)'
+                  : 'Review Diff Preview — works 100% offline or optionally via BYOK Gemini (text-only metadata)'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -540,45 +720,95 @@ export const AutoMapRevitModal: React.FC<AutoMapModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {proposed.map(({ node, material }) => (
+          {aiStatus && (
             <div
-              key={node.id}
-              className="flex items-center justify-between gap-3 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-3 py-2"
+              className={`rounded-lg border p-3 text-[11px] flex items-center justify-between gap-2 ${
+                aiStatus.tone === 'error'
+                  ? 'border-[var(--sadeem-danger)]/50 bg-[var(--sadeem-danger)]/10 text-[var(--sadeem-danger)]'
+                  : aiStatus.tone === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-[var(--sadeem-accent)]/40 bg-[var(--sadeem-elevated)] text-[var(--sadeem-text)]'
+              }`}
             >
-              <div className="min-w-0">
-                <div className="font-mono-tabular font-semibold text-[var(--sadeem-text)]" dir="ltr">
-                  {node.materialSlot}
-                </div>
-                <div className="text-[11px] text-[var(--sadeem-muted)]">
-                  {lang === 'ar' ? node.labelAr : node.labelEn}
-                </div>
-              </div>
-              <div className="text-end shrink-0">
-                <div className="font-semibold text-[var(--sadeem-accent-text)]">
-                  {lang === 'ar' ? material.nameAr : material.nameEn}
-                </div>
-                <div className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" translate="no">
-                  {material.license} · {material.resolution}
-                </div>
-              </div>
-            </div>
-          ))}
-
-          {aiPreviewNote && (
-            <div className="rounded-lg border border-[var(--sadeem-accent)]/40 bg-[var(--sadeem-elevated)] p-3 text-[11px]">
-              {aiPreviewNote}
+              <span>{aiStatus.message}</span>
+              {!geminiApiKey.trim() && onOpenByokSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenByokSettings();
+                  }}
+                  className="shrink-0 flex items-center gap-1 rounded-md bg-[#4EB6F2] px-2.5 py-1 text-[11px] font-bold text-[#071A26]"
+                >
+                  <KeyRound className="h-3 w-3" aria-hidden="true" />
+                  <span>{lang === 'ar' ? 'فتح الإعدادات' : 'Open Settings'}</span>
+                </button>
+              )}
             </div>
           )}
+
+          {proposals.map(({ node, material, source, reason }) => {
+            const isChecked = !!checkedIds[node.id];
+            return (
+              <div
+                key={node.id}
+                onClick={() => toggleChecked(node.id)}
+                className={`cursor-pointer flex items-center justify-between gap-3 rounded-lg border px-3 py-2 ${
+                  isChecked
+                    ? 'border-[#4EB6F2]/50 bg-[var(--sadeem-base)]'
+                    : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]/40 opacity-60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleChecked(node.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="h-3.5 w-3.5 accent-[#4EB6F2]"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-mono-tabular font-semibold text-[var(--sadeem-text)] truncate" dir="ltr">
+                      {node.materialSlot}
+                    </div>
+                    <div className="text-[11px] text-[var(--sadeem-muted)] truncate">
+                      {lang === 'ar' ? node.labelAr : node.labelEn}
+                      {reason ? ` · ${reason}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-end shrink-0">
+                  <div className="flex items-center justify-end gap-1.5 font-semibold text-[var(--sadeem-accent-text)]">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-white/20"
+                      style={{ backgroundColor: material.baseColor }}
+                    />
+                    <span>{lang === 'ar' ? material.nameAr : material.nameEn}</span>
+                  </div>
+                  <div className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" translate="no">
+                    {source === 'gemini_byok' ? 'Gemini BYOK' : 'Offline Rule'} · {material.resolution}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sadeem-border)] px-5 py-3">
           <button
             type="button"
-            onClick={handleAiTagPreview}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] px-3 py-1.5 font-semibold hover:bg-[var(--sadeem-elevated)]"
+            disabled={aiStatus?.loading}
+            onClick={handleRunByokGemini}
+            className="flex items-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] px-3 py-1.5 font-semibold hover:bg-[var(--sadeem-elevated)] disabled:opacity-60"
           >
-            <Sparkles className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
-            <span>{t(lang, 'aiSmartTag')}</span>
+            {aiStatus?.loading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+            )}
+            <span>
+              {lang === 'ar' ? 'مساعد الخامات الذكي (Gemini BYOK)' : 'AI Material Assistant (BYOK)'}
+            </span>
           </button>
 
           <div className="flex gap-2">
@@ -591,13 +821,16 @@ export const AutoMapRevitModal: React.FC<AutoMapModalProps> = ({
             </button>
             <button
               type="button"
+              disabled={selectedProposals.length === 0}
               onClick={() => {
-                onApplyAutoMap(proposed);
+                onApplyAutoMap(selectedProposals.map(({ node, material }) => ({ node, material })));
                 onClose();
               }}
-              className="rounded-lg bg-[#4EB6F2] px-4 py-1.5 font-bold text-[#071A26] hover:bg-[#64C2F6]"
+              className="rounded-lg bg-[#4EB6F2] px-4 py-1.5 font-bold text-[#071A26] hover:bg-[#64C2F6] disabled:opacity-50"
             >
-              {t(lang, 'apply')}
+              {lang === 'ar'
+                ? `تطبيق المحدد (${selectedProposals.length})`
+                : `Apply Selected (${selectedProposals.length})`}
             </button>
           </div>
         </div>

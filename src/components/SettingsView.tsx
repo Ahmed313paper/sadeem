@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ChevronLeft,
@@ -10,7 +11,10 @@ import {
   Gamepad2,
   Info,
   KeyRound,
+  Keyboard,
+  Mouse,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Trash2,
   Volume2,
@@ -18,6 +22,8 @@ import {
 } from 'lucide-react';
 import {
   AppSettings,
+  BindableActionId,
+  InputGlyphStyle,
   LangCode,
   SettingsSubPage,
   ThemeMode,
@@ -25,6 +31,11 @@ import {
 } from '../types/sadeem';
 import { t } from '../i18n/translations';
 import { estimateLocalStorageBytes, formatStorageSize } from '../utils/projectLogic';
+import {
+  DEFAULT_INPUT_BINDINGS,
+  detectInputConflict,
+  swapInputBindings,
+} from '../utils/phase2Logic';
 import { BlueprintReticleBackdrop, MirvaFooterCard, SadeemIconMark } from './BrandMark';
 
 interface SettingsViewProps {
@@ -38,22 +49,56 @@ interface SettingsViewProps {
   onRequestClearCache: () => void;
   onNotify: (msg: string) => void;
   onCloseOverlay?: () => void;
+  connectedGamepadName?: string | null;
 }
 
-const KEYBINDINGS_LIST: Array<{ keys: string; en: string; ar: string }> = [
-  { keys: 'MMB Hold', en: 'Pan Viewport (Revit Style)', ar: 'تحريك الكاميرا موازياً للشاشة (Revit)' },
-  { keys: 'Shift + MMB', en: 'Orbit Around Pivot', ar: 'دوران حر حول نقطة الارتكاز' },
-  { keys: 'Double MMB', en: 'Zoom to Fit Entire Model', ar: 'ملاءمة المجسم بالكامل في الشاشة' },
-  { keys: 'WASD / Shift', en: 'Walkthrough Move / Sprint', ar: 'التحرك والركض في وضع التجول' },
-  { keys: 'Space / C', en: 'Jump / Swim Up · Crouch / Dive', ar: 'قفز/صعود · انحناء/غوص' },
-  { keys: 'E', en: 'Open / Close Sliding Grid Door', ar: 'فتح / إغلاق الباب السحاب' },
-  { keys: 'F / V / N', en: 'Flashlight / Fly / Cycle Lighting', ar: 'كشاف / طيران / تبديل الإضاءة' },
-  { keys: 'G / R / S', en: 'Move / Rotate / Scale Selected', ar: 'تحريك / تدوير / تحجيم المحدد' },
-  { keys: 'Alt + Click', en: 'Eyedropper Material & UV Sample', ar: 'قطارة لالتقاط الخامة وإعدادات UV' },
-  { keys: 'P / Tab', en: 'Clean Capture / Zen Mode Dock', ar: 'التقاط نظيف / وضع التركيز' },
-  { keys: 'Ctrl+Z / Ctrl+Y', en: 'Undo / Redo Override', ar: 'تراجع / إعادة عن التعديلات' },
-  { keys: 'Esc', en: 'Hierarchical Back / Cancel Tool', ar: 'إغلاق متدرج / إلغاء الأداة' },
+const ACTION_META: Array<{ id: BindableActionId; en: string; ar: string }> = [
+  { id: 'move_forward', en: 'Move Forward', ar: 'التحرك للأمام' },
+  { id: 'move_back', en: 'Move Back', ar: 'التحرك للخلف' },
+  { id: 'move_left', en: 'Move Left', ar: 'التحرك لليسار' },
+  { id: 'move_right', en: 'Move Right', ar: 'التحرك لليمين' },
+  { id: 'sprint', en: 'Sprint', ar: 'ركض سريع' },
+  { id: 'jump_swim_up', en: 'Jump / Swim Up', ar: 'قفز / صعود في الماء' },
+  { id: 'crouch_dive', en: 'Crouch / Dive', ar: 'انحناء / غوص' },
+  { id: 'interact', en: 'Interact / Door / Hotspot', ar: 'تفاعل / فتح الباب / نقطة معلومات' },
+  { id: 'toggle_fly', en: 'Toggle Walk / Drone Fly', ar: 'تبديل المشي / الطيران الحر' },
+  { id: 'flashlight', en: 'Flashlight', ar: 'كشاف الإضاءة' },
+  { id: 'cycle_lighting', en: 'Cycle Lighting Mood', ar: 'تبديل إضاءة المشهد' },
+  { id: 'zoom_camera', en: 'Zoom Camera', ar: 'تقريب الكاميرا' },
+  { id: 'measure_tool', en: 'Measure Tool (CAD Ruler)', ar: 'أداة القياس الهندسي' },
+  { id: 'play_mode', en: 'Play Mode', ar: 'وضع العرض التفاعلي' },
+  { id: 'clean_capture', en: 'Clean Capture (PNG)', ar: 'التقاط نظيف' },
+  { id: 'pause_menu', en: 'Pause / Back Menu', ar: 'قائمة الإيقاف / رجوع' },
 ];
+
+const GAMEPAD_BUTTON_NAMES: Record<number, string> = {
+  0: 'A / Cross',
+  1: 'B / Circle',
+  2: 'X / Square',
+  3: 'Y / Triangle',
+  4: 'LB / L1',
+  5: 'RB / R1',
+  6: 'LT / L2',
+  7: 'RT / R2',
+  8: 'View / Share',
+  9: 'Start / Options',
+  10: 'L3',
+  11: 'R3',
+  12: 'D-Pad Up',
+  13: 'D-Pad Down',
+  14: 'D-Pad Left',
+  15: 'D-Pad Right',
+};
+
+function formatKeyCode(e: KeyboardEvent): string {
+  if (e.code === 'Space') return 'Space';
+  if (e.code.startsWith('Key')) return e.code.slice(3);
+  if (e.code.startsWith('Digit')) return e.code.slice(5);
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') return 'Shift';
+  if (e.code === 'ControlLeft' || e.code === 'ControlRight') return 'Ctrl';
+  if (e.code === 'AltLeft' || e.code === 'AltRight') return 'Alt';
+  return e.code;
+}
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   lang,
@@ -66,16 +111,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRequestClearCache,
   onNotify,
   onCloseOverlay,
+  connectedGamepadName,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollMap = useRef<Record<string, number>>({});
   const isRtl = lang === 'ar';
+
+  const [inputTab, setInputTab] = useState<'keyboard' | 'mouse' | 'gamepad'>('keyboard');
+  const [capturingAction, setCapturingAction] = useState<{
+    device: 'keyboard' | 'gamepad';
+    action: BindableActionId;
+  } | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<{
+    device: 'keyboard' | 'gamepad';
+    targetAction: BindableActionId;
+    existingAction: BindableActionId;
+    newBinding: string;
+  } | null>(null);
 
   const navigateSubPage = (next: SettingsSubPage | null) => {
     const key = activeSubPage ?? 'root';
     if (scrollContainerRef.current) {
       savedScrollMap.current[key] = scrollContainerRef.current.scrollTop;
     }
+    setCapturingAction(null);
+    setConflictPrompt(null);
     onSubPageChange(next);
   };
 
@@ -85,6 +145,185 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       scrollContainerRef.current.scrollTop = savedScrollMap.current[key] ?? 0;
     }
   }, [activeSubPage]);
+
+  // Live Keyboard Capture
+  useEffect(() => {
+    if (!capturingAction || capturingAction.device !== 'keyboard') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setCapturingAction(null);
+        return;
+      }
+      const nextKey = formatKeyCode(e);
+      const currentMap = settings.inputBindings.keyboard;
+      const conflict = detectInputConflict(currentMap, capturingAction.action, nextKey);
+      if (conflict) {
+        setConflictPrompt({
+          device: 'keyboard',
+          targetAction: capturingAction.action,
+          existingAction: conflict,
+          newBinding: nextKey,
+        });
+        setCapturingAction(null);
+        return;
+      }
+      onUpdateSettings({
+        inputBindings: {
+          ...settings.inputBindings,
+          keyboard: {
+            ...currentMap,
+            [capturingAction.action]: nextKey,
+          },
+        },
+      });
+      setCapturingAction(null);
+      onNotify(
+        lang === 'ar' ? `تم تعيين المفتاح [${nextKey}] بنجاح.` : `Bound action to [${nextKey}].`,
+      );
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [capturingAction, lang, onNotify, onUpdateSettings, settings.inputBindings]);
+
+  // Live Gamepad Button Capture
+  useEffect(() => {
+    if (!capturingAction || capturingAction.device !== 'gamepad') return;
+    let rafId = 0;
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled) return;
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (const pad of pads) {
+        if (!pad) continue;
+        for (let i = 0; i < pad.buttons.length; i++) {
+          if (pad.buttons[i]?.pressed) {
+            const label = GAMEPAD_BUTTON_NAMES[i] ?? `Button ${i}`;
+            const currentMap = settings.inputBindings.gamepad.buttons;
+            const conflict = detectInputConflict(currentMap, capturingAction.action, label);
+            if (conflict) {
+              setConflictPrompt({
+                device: 'gamepad',
+                targetAction: capturingAction.action,
+                existingAction: conflict,
+                newBinding: label,
+              });
+              setCapturingAction(null);
+              return;
+            }
+            onUpdateSettings({
+              inputBindings: {
+                ...settings.inputBindings,
+                gamepad: {
+                  ...settings.inputBindings.gamepad,
+                  buttons: {
+                    ...currentMap,
+                    [capturingAction.action]: label,
+                  },
+                },
+              },
+            });
+            setCapturingAction(null);
+            onNotify(
+              lang === 'ar'
+                ? `تم تعيين زر يد التحكم [${label}].`
+                : `Bound gamepad action to [${label}].`,
+            );
+            return;
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(poll);
+    };
+    rafId = window.requestAnimationFrame(poll);
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') setCapturingAction(null);
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onEsc, true);
+    };
+  }, [capturingAction, lang, onNotify, onUpdateSettings, settings.inputBindings]);
+
+  const handleConfirmSwapConflict = () => {
+    if (!conflictPrompt) return;
+    if (conflictPrompt.device === 'keyboard') {
+      const next = swapInputBindings(
+        settings.inputBindings.keyboard,
+        conflictPrompt.targetAction,
+        conflictPrompt.existingAction,
+      );
+      onUpdateSettings({
+        inputBindings: { ...settings.inputBindings, keyboard: next },
+      });
+    } else {
+      const next = swapInputBindings(
+        settings.inputBindings.gamepad.buttons,
+        conflictPrompt.targetAction,
+        conflictPrompt.existingAction,
+      );
+      onUpdateSettings({
+        inputBindings: {
+          ...settings.inputBindings,
+          gamepad: { ...settings.inputBindings.gamepad, buttons: next },
+        },
+      });
+    }
+    setConflictPrompt(null);
+    onNotify(lang === 'ar' ? 'تم تبديل الاختصارين دون تعارض.' : 'Swapped conflicting bindings.');
+  };
+
+  const handleResetSingleBinding = (device: 'keyboard' | 'gamepad', action: BindableActionId) => {
+    if (device === 'keyboard') {
+      onUpdateSettings({
+        inputBindings: {
+          ...settings.inputBindings,
+          keyboard: {
+            ...settings.inputBindings.keyboard,
+            [action]: DEFAULT_INPUT_BINDINGS.keyboard[action],
+          },
+        },
+      });
+    } else {
+      onUpdateSettings({
+        inputBindings: {
+          ...settings.inputBindings,
+          gamepad: {
+            ...settings.inputBindings.gamepad,
+            buttons: {
+              ...settings.inputBindings.gamepad.buttons,
+              [action]: DEFAULT_INPUT_BINDINGS.gamepad.buttons[action],
+            },
+          },
+        },
+      });
+    }
+  };
+
+  const handleResetAllBindings = () => {
+    onUpdateSettings({
+      inputBindings: {
+        ...DEFAULT_INPUT_BINDINGS,
+        keyboard: { ...DEFAULT_INPUT_BINDINGS.keyboard },
+        mouse: { ...DEFAULT_INPUT_BINDINGS.mouse },
+        gamepad: {
+          ...DEFAULT_INPUT_BINDINGS.gamepad,
+          buttons: { ...DEFAULT_INPUT_BINDINGS.gamepad.buttons },
+        },
+      },
+      mouseSensitivity: DEFAULT_INPUT_BINDINGS.mouse.sensitivity,
+      zoomSpeed: DEFAULT_INPUT_BINDINGS.mouse.zoomSpeed,
+      invertY: DEFAULT_INPUT_BINDINGS.mouse.invertY,
+    });
+    setConflictPrompt(null);
+    setCapturingAction(null);
+    onNotify(
+      lang === 'ar' ? 'تمت استعادة جميع اختصارات الإدخال الافتراضية.' : 'Restored all default input bindings.',
+    );
+  };
 
   const storageBytes = estimateLocalStorageBytes();
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
@@ -101,22 +340,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     {
       id: 'performance',
       title: t(lang, 'subPerf'),
-      descAr: 'جودة العرض، SSAO، دقة الظلال، سقف الإطارات، مقياس الرندر (4GB VRAM)',
-      descEn: 'Quality presets, SSAO, Glow, FXAA, shadow map size, FPS cap & render scale',
+      descAr: 'جودة العرض، SSAO، دقة الظلال، سقف الإطارات، حارس الأداء التكيفي (4GB VRAM)',
+      descEn: 'Quality presets, SSAO, Glow, FXAA, shadow size, FPS cap & Adaptive FPS Guard',
       icon: Cpu,
     },
     {
       id: 'navigation',
       title: t(lang, 'subNav'),
-      descAr: 'وضع التنقل الافتراضي، حساسية الفأرة، ارتفاع العين وجدول الاختصارات',
-      descEn: 'Revit vs Walkthrough default, sensitivity, invert Y, eye height & bindings',
+      descAr: 'تخصيص أزرار لوحة المفاتيح والفأرة ويد التحكم (Xbox/PS)، ارتفاع العين، ومنطقة الخمول',
+      descEn: 'Keyboard / Mouse / Gamepad remapping, conflict swap, deadzone & eye height',
       icon: Gamepad2,
     },
     {
       id: 'paths',
       title: t(lang, 'subPaths'),
-      descAr: 'مجلد المكتبة الخارجي، مجلد اللقطات، الحفظ التلقائي، والذاكرة المؤقتة',
-      descEn: 'External library folder, screenshots path, auto-save & local cache',
+      descAr: 'مجلد المكتبة الخارجي، مجلد اللقطات، الحفظ التلقائي (2/5/10 د)، والذاكرة المؤقتة',
+      descEn: 'External library folder, screenshots path, auto-save (2/5/10m) & local cache',
       icon: FolderCog,
     },
     {
@@ -269,7 +508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        {/* Sub-page 1: Performance & Render */}
+        {/* Sub-page 1: Performance & Render (+ Adaptive FPS Guard — Feature 29) */}
         {activeSubPage === 'performance' && (
           <div className="space-y-4 rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5">
             <div className="space-y-2">
@@ -313,6 +552,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               checked={settings.fxaa}
               onChange={(v) => onUpdateSettings({ fxaa: v })}
             />
+
+            {/* Feature 29: Adaptive Performance Scaling (Quadro M2200 FPS Guard) */}
+            <div className="rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3.5 space-y-2.5">
+              <ToggleRow
+                label={
+                  lang === 'ar'
+                    ? 'حارس الأداء التكيفي (Adaptive FPS Guard — Quadro M2200)'
+                    : 'Adaptive FPS Guard (Quadro M2200 4GB VRAM)'
+                }
+                hint={
+                  lang === 'ar'
+                    ? 'يقلّص المطر ثم التوهج ثم الظلال ثم مقياس 75% تلقائياً عند هبوط الإطارات تحت الهدف.'
+                    : 'Auto-throttles rain, glow, shadow resolution, then 75% scale if FPS drops below floor.'
+                }
+                checked={settings.adaptiveFpsGuard}
+                onChange={(v) => onUpdateSettings({ adaptiveFpsGuard: v })}
+              />
+              {settings.adaptiveFpsGuard && (
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="text-xs font-semibold text-[var(--sadeem-muted)]">
+                    {lang === 'ar' ? 'حد الإطارات المستهدف' : 'Target FPS Floor'}
+                  </span>
+                  <div className="flex gap-1.5" dir="ltr">
+                    {([24, 30, 45] as const).map((fps) => (
+                      <button
+                        key={fps}
+                        type="button"
+                        onClick={() => onUpdateSettings({ adaptiveFpsTarget: fps })}
+                        className={`rounded-md px-3 py-1 font-mono-tabular text-xs font-semibold border ${
+                          settings.adaptiveFpsTarget === fps
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
+                        }`}
+                      >
+                        {fps} FPS
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
               <div className="space-y-1.5">
@@ -378,120 +658,561 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        {/* Sub-page 2: Navigation & Controls */}
+        {/* Sub-page 2: Full Input Remapping Manager (Keyboard / Mouse / Gamepad — Feature 3) */}
         {activeSubPage === 'navigation' && (
-          <div className="space-y-5 rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5">
-            <div className="space-y-2">
-              <div className="text-xs font-semibold">{t(lang, 'defaultNavMode')}</div>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    { id: 'revit', label: t(lang, 'navModeRevit') },
-                    { id: 'walkthrough', label: t(lang, 'navModeWalk') },
-                  ] as const
-                ).map((m) => (
+          <div className="space-y-4 rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5">
+            {/* Glyph Style + Gamepad Connection Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-xs">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="h-4 w-4 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                <div>
+                  <div className="font-semibold">
+                    {connectedGamepadName
+                      ? lang === 'ar'
+                        ? 'يد تحكم متصلة'
+                        : 'Gamepad Connected'
+                      : lang === 'ar'
+                        ? 'لا توجد يد تحكم متصلة حالياً (اضغط أي زر للتفعيل)'
+                        : 'No Gamepad Connected (Press any controller button)'}
+                  </div>
+                  {connectedGamepadName && (
+                    <div className="font-mono-tabular text-[11px] text-[var(--sadeem-accent-text)]" dir="ltr">
+                      {connectedGamepadName}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5" dir="ltr">
+                {(['auto', 'keyboard', 'xbox', 'playstation'] as InputGlyphStyle[]).map((g) => (
                   <button
-                    key={m.id}
+                    key={g}
                     type="button"
-                    onClick={() => onUpdateSettings({ defaultNavMode: m.id })}
-                    className={`rounded-lg px-3 py-2 text-xs font-semibold border ${
-                      settings.defaultNavMode === m.id
+                    onClick={() =>
+                      onUpdateSettings({
+                        inputBindings: { ...settings.inputBindings, activeGlyphs: g },
+                      })
+                    }
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold capitalize border ${
+                      settings.inputBindings.activeGlyphs === g
                         ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
-                        : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
+                        : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]'
                     }`}
                   >
-                    {m.label}
+                    {g}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3" dir="ltr">
-              <label className="space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-[var(--sadeem-muted)]">{t(lang, 'mouseSensitivity')}</span>
-                  <span className="font-mono-tabular">{settings.mouseSensitivity.toFixed(1)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={2.5}
-                  step={0.1}
-                  value={settings.mouseSensitivity}
-                  onChange={(e) => onUpdateSettings({ mouseSensitivity: parseFloat(e.target.value) })}
-                  className="sadeem-range w-full"
-                />
-              </label>
+            {/* 3-Tab Switcher: Keyboard / Mouse / Gamepad */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-1 text-xs">
+                {(
+                  [
+                    { id: 'keyboard', icon: Keyboard, ar: 'لوحة المفاتيح', en: 'Keyboard' },
+                    { id: 'mouse', icon: Mouse, ar: 'الفأرة والتنقل', en: 'Mouse & Nav' },
+                    { id: 'gamepad', icon: Gamepad2, ar: 'يد التحكم', en: 'Gamepad' },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setInputTab(tab.id);
+                        setCapturingAction(null);
+                      }}
+                      className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold ${
+                        inputTab === tab.id
+                          ? 'bg-[#4EB6F2] text-[#071A26]'
+                          : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'ar' ? tab.ar : tab.en}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-              <label className="space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-[var(--sadeem-muted)]">{t(lang, 'zoomSpeed')}</span>
-                  <span className="font-mono-tabular">{settings.zoomSpeed.toFixed(1)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={2.0}
-                  step={0.1}
-                  value={settings.zoomSpeed}
-                  onChange={(e) => onUpdateSettings({ zoomSpeed: parseFloat(e.target.value) })}
-                  className="sadeem-range w-full"
-                />
-              </label>
+              <button
+                type="button"
+                onClick={handleResetAllBindings}
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--sadeem-elevated)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{lang === 'ar' ? 'استعادة الافتراضي للكل' : 'Reset All Defaults'}</span>
+              </button>
+            </div>
 
-              <label className="space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-[var(--sadeem-muted)]">{t(lang, 'eyeHeight')}</span>
-                  <span className="font-mono-tabular" translate="no">
-                    {settings.eyeHeightM.toFixed(2)} m
+            {/* Conflict Warning Banner */}
+            {conflictPrompt && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 text-xs">
+                <div className="flex items-center gap-2 text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {lang === 'ar'
+                      ? `الاختصار [${conflictPrompt.newBinding}] مستخدم بالفعل مع (${ACTION_META.find((a) => a.id === conflictPrompt.existingAction)?.ar}). هل تريد التبديل بينهما؟`
+                      : `Binding [${conflictPrompt.newBinding}] is already assigned to (${ACTION_META.find((a) => a.id === conflictPrompt.existingAction)?.en}). Swap bindings?`}
                   </span>
                 </div>
-                <input
-                  type="range"
-                  min={1.4}
-                  max={1.9}
-                  step={0.02}
-                  value={settings.eyeHeightM}
-                  onChange={(e) => onUpdateSettings({ eyeHeightM: parseFloat(e.target.value) })}
-                  className="sadeem-range w-full"
-                />
-              </label>
-            </div>
-
-            <ToggleRow
-              label={t(lang, 'invertY')}
-              checked={settings.invertY}
-              onChange={(v) => onUpdateSettings({ invertY: v })}
-            />
-
-            <div className="space-y-2 pt-2">
-              <h2 className="text-xs font-bold text-[var(--sadeem-text)]">
-                {t(lang, 'keybindingsTitle')}
-              </h2>
-              <div className="overflow-hidden rounded-lg border border-[var(--sadeem-border)] divide-y divide-[var(--sadeem-border)]">
-                {KEYBINDINGS_LIST.map((kb) => (
-                  <div
-                    key={kb.keys}
-                    className="flex items-center justify-between gap-4 bg-[var(--sadeem-base)] px-3 py-2 text-xs"
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConflictPrompt(null)}
+                    className="rounded-md border border-[var(--sadeem-border)] px-2.5 py-1 text-[11px] font-semibold"
                   >
-                    <span className="text-[var(--sadeem-text)]">
-                      {lang === 'ar' ? kb.ar : kb.en}
-                    </span>
-                    <kbd
-                      dir="ltr"
-                      translate="no"
-                      className="rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-[var(--sadeem-accent-text)]"
-                    >
-                      {kb.keys}
-                    </kbd>
-                  </div>
-                ))}
+                    {t(lang, 'cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmSwapConflict}
+                    className="rounded-md bg-[#4EB6F2] px-3 py-1 text-[11px] font-bold text-[#071A26]"
+                  >
+                    {lang === 'ar' ? 'تبديل الاختصارين' : 'Swap'}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Tab 1: Keyboard Remapping */}
+            {inputTab === 'keyboard' && (
+              <div className="overflow-hidden rounded-lg border border-[var(--sadeem-border)] divide-y divide-[var(--sadeem-border)]">
+                {ACTION_META.map((act) => {
+                  const isCapturing =
+                    capturingAction?.device === 'keyboard' && capturingAction.action === act.id;
+                  const currentKey = settings.inputBindings.keyboard[act.id];
+                  const isModified = currentKey !== DEFAULT_INPUT_BINDINGS.keyboard[act.id];
+                  return (
+                    <div
+                      key={act.id}
+                      className="flex items-center justify-between gap-3 bg-[var(--sadeem-base)] px-3 py-2 text-xs"
+                    >
+                      <span className="text-[var(--sadeem-text)]">
+                        {lang === 'ar' ? act.ar : act.en}
+                      </span>
+                      <div className="flex items-center gap-1.5" dir="ltr">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCapturingAction(
+                              isCapturing ? null : { device: 'keyboard', action: act.id },
+                            )
+                          }
+                          className={`min-w-[92px] rounded-md border px-2.5 py-1 font-mono-tabular text-[11px] font-semibold ${
+                            isCapturing
+                              ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                              : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-[var(--sadeem-accent-text)] hover:border-[#4EB6F2]'
+                          }`}
+                        >
+                          {isCapturing ? 'Press key...' : currentKey}
+                        </button>
+                        {isModified && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetSingleBinding('keyboard', act.id)}
+                            title="Reset"
+                            className="rounded p-1 text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Tab 2: Mouse & Navigation Settings */}
+            {inputTab === 'mouse' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold">{t(lang, 'defaultNavMode')}</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { id: 'revit', label: t(lang, 'navModeRevit') },
+                        { id: 'walkthrough', label: t(lang, 'navModeWalk') },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ defaultNavMode: m.id })}
+                        className={`rounded-lg px-3 py-2 text-xs font-semibold border ${
+                          settings.defaultNavMode === m.id
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3" dir="ltr">
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">{t(lang, 'mouseSensitivity')}</span>
+                      <span className="font-mono-tabular">{settings.mouseSensitivity.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.1}
+                      value={settings.mouseSensitivity}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        onUpdateSettings({
+                          mouseSensitivity: val,
+                          inputBindings: {
+                            ...settings.inputBindings,
+                            mouse: { ...settings.inputBindings.mouse, sensitivity: val },
+                          },
+                        });
+                      }}
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">{t(lang, 'zoomSpeed')}</span>
+                      <span className="font-mono-tabular">{settings.zoomSpeed.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.1}
+                      value={settings.zoomSpeed}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        onUpdateSettings({
+                          zoomSpeed: val,
+                          inputBindings: {
+                            ...settings.inputBindings,
+                            mouse: { ...settings.inputBindings.mouse, zoomSpeed: val },
+                          },
+                        });
+                      }}
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">{t(lang, 'eyeHeight')}</span>
+                      <span className="font-mono-tabular" translate="no">
+                        {settings.eyeHeightM.toFixed(2)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1.05}
+                      max={1.9}
+                      step={0.05}
+                      value={settings.eyeHeightM}
+                      onChange={(e) => onUpdateSettings({ eyeHeightM: parseFloat(e.target.value) })}
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+                </div>
+
+                {/* Eye-Height Accessibility Presets (Feature 26) */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold">
+                    {lang === 'ar' ? 'قوالب ارتفاع العين (إتاحة الوصول)' : 'Eye-Height Accessibility Presets'}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { h: 1.65, ar: 'واقف (1.65m)', en: 'Standing (1.65m)' },
+                      { h: 1.15, ar: 'جالس (1.15m)', en: 'Seated (1.15m)' },
+                      { h: 1.2, ar: 'كرسي متحرك (1.20m)', en: 'Wheelchair (1.20m)' },
+                    ].map((p) => (
+                      <button
+                        key={p.h}
+                        type="button"
+                        onClick={() => onUpdateSettings({ eyeHeightM: p.h })}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                          Math.abs(settings.eyeHeightM - p.h) < 0.03
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
+                        }`}
+                      >
+                        {lang === 'ar' ? p.ar : p.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3" dir="ltr">
+                  <div className="space-y-1 text-xs">
+                    <span className="font-semibold text-[var(--sadeem-muted)]">Pan Button</span>
+                    <div className="flex gap-1.5">
+                      {(['MMB', 'RMB'] as const).map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              inputBindings: {
+                                ...settings.inputBindings,
+                                mouse: { ...settings.inputBindings.mouse, panButton: b },
+                              },
+                            })
+                          }
+                          className={`flex-1 rounded border py-1.5 font-mono-tabular font-semibold ${
+                            settings.inputBindings.mouse.panButton === b
+                              ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                              : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1 text-xs">
+                    <span className="font-semibold text-[var(--sadeem-muted)]">Orbit Modifier</span>
+                    <div className="flex gap-1.5">
+                      {(['Shift+MMB', 'Alt+LMB'] as const).map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              inputBindings: {
+                                ...settings.inputBindings,
+                                mouse: { ...settings.inputBindings.mouse, orbitModifier: b },
+                              },
+                            })
+                          }
+                          className={`flex-1 rounded border py-1.5 font-mono-tabular font-semibold ${
+                            settings.inputBindings.mouse.orbitModifier === b
+                              ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                              : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)]'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <ToggleRow
+                  label={t(lang, 'invertY')}
+                  checked={settings.invertY}
+                  onChange={(v) =>
+                    onUpdateSettings({
+                      invertY: v,
+                      inputBindings: {
+                        ...settings.inputBindings,
+                        mouse: { ...settings.inputBindings.mouse, invertY: v },
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  label={lang === 'ar' ? 'عكس المحور الأفقي (Invert X)' : 'Invert Mouse X'}
+                  checked={settings.inputBindings.mouse.invertX}
+                  onChange={(v) =>
+                    onUpdateSettings({
+                      inputBindings: {
+                        ...settings.inputBindings,
+                        mouse: { ...settings.inputBindings.mouse, invertX: v },
+                      },
+                    })
+                  }
+                />
+              </div>
+            )}
+
+            {/* Tab 3: Gamepad Calibration & Remapping */}
+            {inputTab === 'gamepad' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3" dir="ltr">
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">Stick Deadzone</span>
+                      <span className="font-mono-tabular">
+                        {settings.inputBindings.gamepad.deadzone.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.35}
+                      step={0.01}
+                      value={settings.inputBindings.gamepad.deadzone}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          inputBindings: {
+                            ...settings.inputBindings,
+                            gamepad: {
+                              ...settings.inputBindings.gamepad,
+                              deadzone: parseFloat(e.target.value),
+                            },
+                          },
+                        })
+                      }
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">Look Sensitivity</span>
+                      <span className="font-mono-tabular">
+                        {settings.inputBindings.gamepad.sensitivity.toFixed(1)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.5}
+                      step={0.1}
+                      value={settings.inputBindings.gamepad.sensitivity}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          inputBindings: {
+                            ...settings.inputBindings,
+                            gamepad: {
+                              ...settings.inputBindings.gamepad,
+                              sensitivity: parseFloat(e.target.value),
+                            },
+                          },
+                        })
+                      }
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--sadeem-muted)]">Look Smoothing</span>
+                      <span className="font-mono-tabular">
+                        {Math.round(settings.inputBindings.gamepad.lookSmoothing * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.85}
+                      step={0.05}
+                      value={settings.inputBindings.gamepad.lookSmoothing}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          inputBindings: {
+                            ...settings.inputBindings,
+                            gamepad: {
+                              ...settings.inputBindings.gamepad,
+                              lookSmoothing: parseFloat(e.target.value),
+                            },
+                          },
+                        })
+                      }
+                      className="sadeem-range w-full"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-3">
+                  <ToggleRow
+                    label={lang === 'ar' ? 'الاهتزاز (Haptics)' : 'Vibration / Haptics'}
+                    checked={settings.inputBindings.gamepad.vibration}
+                    onChange={(v) =>
+                      onUpdateSettings({
+                        inputBindings: {
+                          ...settings.inputBindings,
+                          gamepad: { ...settings.inputBindings.gamepad, vibration: v },
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    label={lang === 'ar' ? 'عكس محور النظر Y' : 'Invert Look Y'}
+                    checked={settings.inputBindings.gamepad.invertY}
+                    onChange={(v) =>
+                      onUpdateSettings({
+                        inputBindings: {
+                          ...settings.inputBindings,
+                          gamepad: { ...settings.inputBindings.gamepad, invertY: v },
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    label={lang === 'ar' ? 'عكس محور النظر X' : 'Invert Look X'}
+                    checked={settings.inputBindings.gamepad.invertX}
+                    onChange={(v) =>
+                      onUpdateSettings({
+                        inputBindings: {
+                          ...settings.inputBindings,
+                          gamepad: { ...settings.inputBindings.gamepad, invertX: v },
+                        },
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="overflow-hidden rounded-lg border border-[var(--sadeem-border)] divide-y divide-[var(--sadeem-border)]">
+                  {ACTION_META.map((act) => {
+                    const isCapturing =
+                      capturingAction?.device === 'gamepad' && capturingAction.action === act.id;
+                    const currentBtn = settings.inputBindings.gamepad.buttons[act.id];
+                    const isModified = currentBtn !== DEFAULT_INPUT_BINDINGS.gamepad.buttons[act.id];
+                    return (
+                      <div
+                        key={act.id}
+                        className="flex items-center justify-between gap-3 bg-[var(--sadeem-base)] px-3 py-2 text-xs"
+                      >
+                        <span className="text-[var(--sadeem-text)]">
+                          {lang === 'ar' ? act.ar : act.en}
+                        </span>
+                        <div className="flex items-center gap-1.5" dir="ltr">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCapturingAction(
+                                isCapturing ? null : { device: 'gamepad', action: act.id },
+                              )
+                            }
+                            className={`min-w-[110px] rounded-md border px-2.5 py-1 font-mono-tabular text-[11px] font-semibold ${
+                              isCapturing
+                                ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                                : 'border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-[var(--sadeem-accent-text)] hover:border-[#4EB6F2]'
+                            }`}
+                          >
+                            {isCapturing ? 'Press button...' : currentBtn}
+                          </button>
+                          {isModified && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetSingleBinding('gamepad', act.id)}
+                              title="Reset"
+                              className="rounded p-1 text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+                            >
+                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Sub-page 3: Paths & Storage */}
+        {/* Sub-page 3: Paths & Storage (Auto-save 0 / 2 / 5 / 10 min) */}
         {activeSubPage === 'paths' && (
           <div className="space-y-4 rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-5">
             <div className="space-y-1.5">
@@ -528,8 +1249,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <div className="space-y-1.5">
               <div className="text-xs font-semibold">{t(lang, 'autoSaveLabel')}</div>
-              <div className="flex gap-2">
-                {([0, 5, 10] as const).map((min) => (
+              <div className="flex flex-wrap gap-2">
+                {([0, 2, 5, 10] as const).map((min) => (
                   <button
                     key={min}
                     type="button"
@@ -550,7 +1271,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div>
                 <div className="text-xs font-semibold">{t(lang, 'cacheUsageLabel')}</div>
                 <div className="mt-0.5 font-mono-tabular text-xs text-[var(--sadeem-muted)]" dir="ltr">
-                  {formatStorageSize(storageBytes)} (localStorage) · Procedural PBR Cache: Active
+                  {formatStorageSize(storageBytes)} (localStorage) · Crash Recovery Snapshot: Enabled
                 </div>
               </div>
               <button
@@ -846,7 +1567,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   SADEEM (سديم) V1.0
                 </div>
                 <div className="font-mono-tabular text-[11px] text-[var(--sadeem-muted)]" translate="no">
-                  com.mirva.sadeem · Build: prototype
+                  com.mirva.sadeem · Build: prototype · Schema 1.1
                 </div>
               </div>
             </div>

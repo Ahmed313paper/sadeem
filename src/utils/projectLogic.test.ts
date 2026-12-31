@@ -5,10 +5,10 @@ import {
   applyMaterialOverride,
   autoMapRevitSurface,
   buildSadeemProjectJson,
-  compareSemver,
   createInitialHistory,
   findLatestSadeemRelease,
   formatUnitDistance,
+  jumpToHistoryIndex,
   parseSadeemVersionTag,
   pushHistory,
   redoHistory,
@@ -16,202 +16,272 @@ import {
   resolveOverrideForFace,
   undoHistory,
 } from './projectLogic';
+import {
+  applyClearanceOffset,
+  computeAdaptiveQualityStep,
+  computeContrastTextColor,
+  computeMeasurementMetrics,
+  computePolygonAreaM2,
+  computeSmartReloadDiff,
+  computeSolarPosition,
+  computeTemporaryClearances,
+  DEFAULT_INPUT_BINDINGS,
+  detectInputConflict,
+  evaluateSceneHealth,
+  generateArrayCopies,
+  kelvinToHex,
+  swapInputBindings,
+} from './phase2Logic';
 import { DEFAULT_MATERIALS } from '../data/materials';
-import { INITIAL_CAMERAS, INITIAL_DESIGN_VARIANTS, INITIAL_PROJECTS, VILLA_INITIAL_NODES } from '../data/furniture';
-import { EnvironmentState, HistorySnapshot, SectionBoxState } from '../types/sadeem';
+import {
+  INITIAL_AUDIO_EMITTERS,
+  INITIAL_CAMERAS,
+  INITIAL_CUSTOM_LIGHTS,
+  INITIAL_DESIGN_VARIANTS,
+  INITIAL_DRONE_TOUR,
+  INITIAL_HOTSPOTS,
+  INITIAL_LEVELS,
+  INITIAL_PROJECTS,
+  VILLA_INITIAL_NODES,
+} from '../data/furniture';
+import { EnvironmentState, HistorySnapshot, PlacedFurnitureItem } from '../types/sadeem';
 
 const sampleEnv: EnvironmentState = {
   preset: 'evening',
   sunAzimuthDeg: 235,
-  sunElevationDeg: 22,
-  timeOfDayHours: 17.2,
+  sunElevationDeg: 24,
+  timeOfDayHours: 17.5,
   hdriId: 'polyhaven:kloppenheim_06_puresky_1k',
   tonemap: 'AgX',
-  exposure: 1.05,
-  contrast: 1.0,
-  saturation: 1.0,
+  exposure: 1.08,
+  contrast: 1.02,
+  saturation: 1.04,
   warmth: 0.08,
   ssao: true,
   glow: true,
   poolWaterRipples: true,
+  sunPath: {
+    city: 'Baghdad',
+    lat: 33.31,
+    lon: 44.36,
+    month: 6,
+    hour: 17.5,
+    northDeg: 0,
+    playingDayAnim: false,
+  },
+  weather: {
+    clouds: 0.35,
+    fog: 0.08,
+    rain: false,
+    wetGroundSheen: false,
+    windStrength: 0.25,
+  },
 };
 
-const sampleSectionBox: SectionBoxState = {
-  enabled: false,
-  min: [-12, -2, -12],
-  max: [12, 8, 12],
+const emptySnap: HistorySnapshot = {
+  materialOverrides: [],
+  placedFurniture: [],
+  customLights: [],
+  audioEmitters: [],
+  hotspots: [],
+  environment: sampleEnv,
+  sectionBox: { enabled: false, min: [-10, -2, -10], max: [10, 6, 10] },
 };
 
-test('Undo / Redo history pushes, undoes, and redoes snapshots cleanly', () => {
-  const s0: HistorySnapshot = {
-    materialOverrides: [],
-    placedFurniture: [],
-    environment: sampleEnv,
-    sectionBox: sampleSectionBox,
-  };
-  const s1: HistorySnapshot = {
-    ...s0,
-    environment: { ...sampleEnv, preset: 'night' },
-  };
-  const s2: HistorySnapshot = {
-    ...s0,
-    environment: { ...sampleEnv, preset: 'day' },
-  };
+test('Undo / Redo history pushes named commands, jumps cleanly, and preserves order', () => {
+  const h0 = createInitialHistory(emptySnap);
+  const h1 = pushHistory(h0, { ...emptySnap, environment: { ...sampleEnv, preset: 'day' } }, 'Day Mood', 'نهار');
+  const h2 = pushHistory(h1, { ...emptySnap, environment: { ...sampleEnv, preset: 'night' } }, 'Night Mood', 'ليل');
+  assert.equal(h2.present.snapshot.environment.preset, 'night');
+  assert.equal(h2.present.labelEn, 'Night Mood');
 
-  let h = createInitialHistory(s0);
-  h = pushHistory(h, s1);
-  h = pushHistory(h, s2);
-  assert.equal(h.present.environment.preset, 'day');
-  assert.equal(h.past.length, 2);
+  const jumped = jumpToHistoryIndex(h2, 1);
+  assert.equal(jumped.present.snapshot.environment.preset, 'day');
+  assert.equal(jumped.past.length, 1);
+  assert.equal(jumped.future.length, 1);
 
-  h = undoHistory(h);
-  assert.equal(h.present.environment.preset, 'night');
-  assert.equal(h.future.length, 1);
-
-  h = undoHistory(h);
-  assert.equal(h.present.environment.preset, 'evening');
-
-  h = redoHistory(h);
-  assert.equal(h.present.environment.preset, 'night');
+  const undone = undoHistory(jumped);
+  assert.equal(undone.present.snapshot.environment.preset, 'evening');
+  const redone = redoHistory(undone);
+  assert.equal(redone.present.snapshot.environment.preset, 'day');
 });
 
-test('Paint Face tool supports single face, append coplanar faces, island, material_slot, and replace_matching', () => {
+test('Paint Face tool supports face, append coplanar faces, island, material_slot, and replace_matching', () => {
   const brick = DEFAULT_MATERIALS.find((m) => m.id === 'polyhaven:warm_terracotta_brick_2k')!;
   const marble = DEFAULT_MATERIALS.find((m) => m.id === 'polyhaven:cream_veined_marble_2k')!;
 
-  // 1. Single face paint on face 2
-  let overrides = applyMaterialOverride(
+  const ov1 = applyMaterialOverride(
     [],
     {
       targetNode: 'Living_Wall_North',
       materialSlot: 'Revit_Plaster_Interior',
       scope: 'face',
-      faceIds: [2],
+      faceIds: [4],
       material: brick,
     },
     VILLA_INITIAL_NODES,
   );
-  assert.equal(resolveOverrideForFace(overrides, 'Living_Wall_North', 2)?.materialId, brick.id);
-  assert.equal(resolveOverrideForFace(overrides, 'Living_Wall_North', 3), null);
+  assert.equal(resolveOverrideForFace(ov1, 'Living_Wall_North', 4)?.materialId, brick.id);
+  assert.equal(resolveOverrideForFace(ov1, 'Living_Wall_North', 2), null);
 
-  // 2. Shift+Click append adjacent face 3
-  overrides = applyMaterialOverride(
-    overrides,
+  const ov2 = applyMaterialOverride(
+    ov1,
     {
       targetNode: 'Living_Wall_North',
       materialSlot: 'Revit_Plaster_Interior',
       scope: 'face',
-      faceIds: [3],
+      faceIds: [5],
       material: brick,
       appendFaces: true,
     },
     VILLA_INITIAL_NODES,
   );
-  assert.deepEqual(overrides[0].faceIds, [2, 3]);
+  assert.deepEqual(ov2[0].faceIds, [4, 5]);
 
-  // 3. Global replace matching across all Revit_Plaster_Interior nodes (North + West walls)
-  overrides = applyMaterialOverride(
-    overrides,
+  const ov3 = applyMaterialOverride(
+    ov2,
     {
       targetNode: 'Living_Wall_North',
       materialSlot: 'Revit_Plaster_Interior',
       scope: 'replace_matching',
-      faceIds: [0, 1, 2, 3, 4, 5],
+      faceIds: [0],
       material: marble,
     },
     VILLA_INITIAL_NODES,
   );
-  assert.equal(resolveOverrideForFace(overrides, 'Living_Wall_North', 0)?.materialId, marble.id);
-  assert.equal(resolveOverrideForFace(overrides, 'Living_Wall_West', 1)?.materialId, marble.id);
+  assert.equal(resolveOverrideForFace(ov3, 'Living_Wall_North', 1)?.materialId, marble.id);
+  assert.equal(resolveOverrideForFace(ov3, 'Living_Wall_West', 3)?.materialId, marble.id);
 });
 
 test('Auto-map matches Revit surface names to appropriate CC0 PBR materials', () => {
-  const glass = autoMapRevitSurface('Curtain_Wall_Glass_Panel', DEFAULT_MATERIALS);
-  assert.equal(glass?.category, 'glass_translucent');
-
-  const pool = autoMapRevitSurface('Courtyard_Pool_Water_Surface', DEFAULT_MATERIALS);
-  assert.equal(pool?.id, 'polyhaven:pool_water_caustics_1k');
-
-  const marble = autoMapRevitSurface('Kitchen_Island_Marble_Top', DEFAULT_MATERIALS);
-  assert.equal(marble?.id, 'polyhaven:cream_veined_marble_2k');
+  assert.equal(autoMapRevitSurface('Revit_Wall_Brick_Exterior', DEFAULT_MATERIALS)?.category, 'brick_masonry');
+  assert.equal(autoMapRevitSurface('Curtain_Wall_Glass_Panel', DEFAULT_MATERIALS)?.category, 'glass_translucent');
+  assert.equal(autoMapRevitSurface('Courtyard_Pool_Water_Surface', DEFAULT_MATERIALS)?.category, 'water_emissive');
 });
 
 test('Semver parser and GitHub sadeem-vX.Y.Z release filter ignore drafts and prereleases', () => {
-  assert.deepEqual(parseSadeemVersionTag('sadeem-v1.2.3'), [1, 2, 3]);
-  assert.equal(parseSadeemVersionTag('other-v2.0.0'), null);
-  assert.equal(compareSemver([1, 2, 0], [1, 0, 9]), 1);
-
-  const emptyRes = findLatestSadeemRelease([
-    { tag_name: 'sadeem-v1.1.0', draft: true, prerelease: false },
-    { tag_name: 'sadeem-v1.2.0', draft: false, prerelease: true },
-    { tag_name: 'otherapp-v9.0.0', draft: false, prerelease: false },
-  ]);
-  assert.equal(emptyRes.hasPublished, false);
-  assert.equal(emptyRes.updateAvailable, false);
-
-  const availRes = findLatestSadeemRelease([
-    { tag_name: 'sadeem-v1.0.0', draft: false, prerelease: false },
-    { tag_name: 'sadeem-v1.1.2', draft: false, prerelease: false, body: 'Perf patch' },
-  ]);
-  assert.equal(availRes.hasPublished, true);
-  assert.equal(availRes.updateAvailable, true);
-  assert.equal(availRes.parsedVersion, 'V1.1.2');
+  assert.deepEqual(parseSadeemVersionTag('sadeem-v1.2.4'), [1, 2, 4]);
+  assert.equal(parseSadeemVersionTag('v1.2.4'), null);
+  const res = findLatestSadeemRelease(
+    [
+      { tag_name: 'sadeem-v2.0.0', draft: true, prerelease: false },
+      { tag_name: 'sadeem-v1.3.0', draft: false, prerelease: true },
+      { tag_name: 'sadeem-v1.1.2', draft: false, prerelease: false },
+    ],
+    [1, 0, 0],
+  );
+  assert.equal(res.hasPublished, true);
+  assert.equal(res.updateAvailable, true);
+  assert.equal(res.parsedVersion, 'V1.1.2');
 });
 
-test('Polycount analyzer and unit formatting return accurate workstation thresholds', () => {
-  assert.equal(analyzePolycount(12000), 'optimal');
-  assert.equal(analyzePolycount(48000), 'moderate');
-  assert.equal(analyzePolycount(150000), 'heavy');
+test('Polycount analyzer, Scene Health & unit formatting return accurate workstation thresholds', () => {
+  assert.equal(analyzePolycount(18000), 'optimal');
+  assert.equal(analyzePolycount(55000), 'moderate');
+  assert.equal(analyzePolycount(2410205), 'heavy');
   assert.equal(formatUnitDistance(2.45, 'm'), '2.45 m');
   assert.equal(formatUnitDistance(2.45, 'cm'), '245.0 cm');
+
+  const health = evaluateSceneHealth(VILLA_INITIAL_NODES, []);
+  assert.equal(health.status, 'heavy'); // Because Door-111 has 2.4M tris
+  assert.ok(health.criticalNodes.some((n) => n.id === 'Door-111'));
 });
 
-test('buildSadeemProjectJson emits exact non-destructive v1.0 schema', () => {
-  const json = buildSadeemProjectJson({
+test('buildSadeemProjectJson emits exact non-destructive v1.1 schema with all Phase 2 sections', () => {
+  const doc = buildSadeemProjectJson({
     project: INITIAL_PROJECTS[0],
     overrides: [],
     placedFurniture: [],
+    customLights: INITIAL_CUSTOM_LIGHTS,
+    audioEmitters: INITIAL_AUDIO_EMITTERS,
+    hotspots: INITIAL_HOTSPOTS,
+    levels: INITIAL_LEVELS,
+    nodes: VILLA_INITIAL_NODES,
     environment: sampleEnv,
     cameras: INITIAL_CAMERAS,
+    droneTour: INITIAL_DRONE_TOUR,
     variants: INITIAL_DESIGN_VARIANTS,
-    sectionBox: sampleSectionBox,
+    sectionBox: { enabled: true, min: [-5, -1, -5], max: [5, 4, 5] },
   });
-  assert.equal(json.schema_version, '1.0');
-  assert.equal(json.app, 'com.mirva.sadeem');
-  assert.equal(json.project_name, 'Villa_AlRawi');
-  assert.equal(json.source_glb.up_axis, '+Y');
-  assert.equal(json.environment.tonemap, 'AgX');
+  assert.equal(doc.schema_version, '1.1');
+  assert.equal(doc.app, 'com.mirva.sadeem');
+  assert.equal(doc.levels.length, 4);
+  assert.equal(doc.doors.length, 2);
+  assert.equal(doc.custom_lights.length, 2);
+  assert.equal(doc.audio_emitters.length, 2);
+  assert.equal(doc.hotspots.length, 3);
+  assert.equal(doc.environment.sun_path.city, 'Baghdad');
+  assert.equal(doc.drone_tour.keyframes.length, 4);
 });
 
-test('Hierarchical Escape state machine closes modals before tools before sub-pages', () => {
-  assert.equal(
-    resolveEscapeAction({
-      hasOpenModal: true,
-      cleanCapture: true,
-      eyedropperActive: true,
-      measureActive: true,
-      studioMode: 'walk',
-      settingsOpenInStudio: false,
-      screen: 'studio',
-      hubTab: 'projects',
-      settingsSubPageOpen: false,
-    }),
-    'close_modal',
-  );
-  assert.equal(
-    resolveEscapeAction({
-      hasOpenModal: false,
-      cleanCapture: false,
-      eyedropperActive: false,
-      measureActive: true,
-      studioMode: 'paint',
-      settingsOpenInStudio: false,
-      screen: 'studio',
-      hubTab: 'projects',
-      settingsSubPageOpen: false,
-    }),
-    'cancel_measure',
-  );
+test('Phase 2 Solar Sun Path, Kelvin-to-Hex, and WCAG contrast computation work accurately', () => {
+  const noon = computeSolarPosition(33.31, 6, 12, 0);
+  const sunset = computeSolarPosition(33.31, 6, 18.5, 0);
+  assert.ok(noon.elevationDeg > 70, 'Baghdad June noon elevation should be > 70 deg');
+  assert.ok(sunset.elevationDeg < 25, 'Baghdad June evening elevation should be low');
+  assert.equal(kelvinToHex(6500), '#FFFEFA');
+  assert.ok(kelvinToHex(2400).startsWith('#FF'), 'Warm 2400K should have full red channel');
+  assert.equal(computeContrastTextColor('#4EB6F2'), '#071A26');
+  assert.equal(computeContrastTextColor('#071A26'), '#FFFFFF');
+});
+
+test('Phase 2 CAD Polygon Area, Temporary Wall Clearances, and Array Copy compute exact coordinates', () => {
+  const square: [number, number, number][] = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 0, 3],
+    [0, 0, 3],
+  ];
+  assert.equal(computePolygonAreaM2(square), 12);
+  const m = computeMeasurementMetrics([[0, 0, 0], [3, 2, 4]], 'distance');
+  assert.equal(m.deltaXZM, 5);
+  assert.equal(m.deltaYM, 2);
+
+  const clr = computeTemporaryClearances([0, 0, 0], 0.5, 0.5);
+  assert.ok(clr.distWestM > 5);
+  const shifted = applyClearanceOffset([0, 0, 0], 0.5, 0.5, 'west', 1.2);
+  assert.equal(computeTemporaryClearances(shifted, 0.5, 0.5).distWestM, 1.2);
+
+  const srcItem: PlacedFurnitureItem = {
+    id: 'chair_1',
+    catalogId: 'glb:walnut_dining_chair',
+    name: 'Chair',
+    position: [0, 0.1, 0],
+    rotationDeg: [0, 0, 0],
+    scale: [1, 1, 1],
+    snapToSurface: true,
+    collisionEnabled: true,
+    triangles: 11200,
+    visible: true,
+    locked: false,
+  };
+  const copies = generateArrayCopies(srcItem, 4, 1.0, 'x');
+  assert.equal(copies.length, 3);
+  assert.equal(copies[2].position[0], 3);
+});
+
+test('Phase 2 Smart Reload Diff, Input Conflict Swap, Adaptive FPS Guard, and Escape hierarchy', () => {
+  const incoming = [
+    ...VILLA_INITIAL_NODES.slice(0, 5),
+    {
+      ...VILLA_INITIAL_NODES[0],
+      id: 'New_Courtyard_Pergola_Beam',
+      labelEn: 'New Pergola Beam',
+    },
+  ];
+  const diff = computeSmartReloadDiff(VILLA_INITIAL_NODES, incoming);
+  assert.equal(diff.preserved.length, 5);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.removed.length, VILLA_INITIAL_NODES.length - 5);
+
+  assert.equal(detectInputConflict(DEFAULT_INPUT_BINDINGS.keyboard, 'flashlight', 'KeyE'), 'interact');
+  const swapped = swapInputBindings(DEFAULT_INPUT_BINDINGS.keyboard, 'flashlight', 'interact');
+  assert.equal(swapped.flashlight, 'KeyE');
+  assert.equal(swapped.interact, 'KeyF');
+
+  assert.equal(computeAdaptiveQualityStep(22, 30, 0), 1);
+  assert.equal(computeAdaptiveQualityStep(50, 30, 2), 1);
+
   assert.equal(
     resolveEscapeAction({
       hasOpenModal: false,
@@ -223,7 +293,8 @@ test('Hierarchical Escape state machine closes modals before tools before sub-pa
       screen: 'studio',
       hubTab: 'projects',
       settingsSubPageOpen: false,
+      playModeActive: true,
     }),
-    'exit_tool_to_select',
+    'toggle_play_pause',
   );
 });

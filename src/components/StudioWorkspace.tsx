@@ -1,18 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Armchair,
+  BookmarkPlus,
   Box,
   Camera,
   ChevronDown,
   ChevronUp,
+  CloudRain,
+  Compass,
   Copy,
   DoorOpen,
   Eye,
   EyeOff,
   Focus,
   Footprints,
+  History,
+  Layers,
+  Lightbulb,
   Lock,
+  Map as MapIcon,
+  MapPin,
   Moon,
   MousePointer2,
   Paintbrush,
@@ -28,21 +37,35 @@ import {
   Scissors,
   Search,
   Settings,
+  Sparkles,
   Square,
   Star,
   Sun,
+  Sunrise,
   Sunset,
   Trash2,
   Undo2,
   Unlock,
+  Video,
+  Volume2,
   Wand2,
 } from 'lucide-react';
 import {
   AppSettings,
+  ArchitecturalHotspot,
+  ArrayPreviewConfig,
+  AudioEmitterItem,
+  AudioEmitterPreset,
   BottomDockTab,
+  CustomLightItem,
+  CustomLightKind,
+  CustomLightingMood,
   DesignVariantItem,
+  DoorRigConfig,
   EnvironmentState,
+  FurnishSubTab,
   FurnitureCatalogItem,
+  InputDeviceKind,
   LangCode,
   LightingPreset,
   MaterialCategoryId,
@@ -54,9 +77,12 @@ import {
   PlacedFurnitureItem,
   ProjectSummary,
   SavedCameraItem,
+  SceneLevelConfig,
+  SceneLevelId,
   SceneNodeInfo,
   SectionBoxState,
   SelectedTarget,
+  SnapConfig,
   StudioMode,
   TransformMode,
   UpdateCheckResult,
@@ -66,8 +92,16 @@ import { t } from '../i18n/translations';
 import { HDRI_SLOTS, MATERIAL_CATEGORIES } from '../data/materials';
 import { getMaterialSwatchUrl } from '../engine/proceduralTextures';
 import { analyzePolycount, resolveOverrideForFace } from '../utils/projectLogic';
+import {
+  computeSolarPosition,
+  evaluateSceneHealth,
+  kelvinToHex,
+  SOLAR_CITY_PRESETS,
+} from '../utils/phase2Logic';
+import { spatialAudioEngine } from '../utils/spatialAudio';
 import { SadeemIconMark } from './BrandMark';
 import { Viewport3D, Viewport3DHandle } from './Viewport3D';
+import { MiniMap2D } from './MiniMap2D';
 
 interface StudioWorkspaceProps {
   viewportRef: React.RefObject<Viewport3DHandle | null>;
@@ -76,6 +110,12 @@ interface StudioWorkspaceProps {
   project: ProjectSummary;
   studioMode: StudioMode;
   onStudioModeChange: (m: StudioMode) => void;
+  playMode: boolean;
+  onEnterPlayMode: () => void;
+  playPauseOpen: boolean;
+  onRequestPlayPause: () => void;
+  walkFlyMode: boolean;
+  onToggleWalkFly: () => void;
   paintScope: PaintScope;
   onPaintScopeChange: (s: PaintScope) => void;
   eyedropperActive: boolean;
@@ -86,8 +126,10 @@ interface StudioWorkspaceProps {
   onToggleZenMode: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  historyCount: number;
   onUndo: () => void;
   onRedo: () => void;
+  onOpenHistoryDrawer: () => void;
   materials: PBRMaterialItem[];
   activeMaterialId: string;
   onSelectActiveMaterial: (id: string) => void;
@@ -110,17 +152,43 @@ interface StudioWorkspaceProps {
   sceneNodes: SceneNodeInfo[];
   onToggleNodeVisibility: (nodeId: string) => void;
   onToggleNodeLock: (nodeId: string) => void;
+  onUpdateDoorRig: (nodeId: string, patch: Partial<DoorRigConfig>) => void;
   isolatedNodeId: string | null;
   onToggleIsolateNode: (nodeId: string) => void;
+  levels: SceneLevelConfig[];
+  isolatedLevelId: SceneLevelId | null;
+  onToggleLevelVisibility: (lvl: SceneLevelId) => void;
+  onToggleIsolateLevel: (lvl: SceneLevelId | null) => void;
   placedFurniture: PlacedFurnitureItem[];
   furnitureCatalog: FurnitureCatalogItem[];
   onPlaceFurniture: (catalogId: string, pos?: [number, number, number]) => void;
   onUpdateFurniture: (id: string, patch: Partial<PlacedFurnitureItem>) => void;
   onDuplicateFurniture: (id: string) => void;
   onRequestDeleteFurniture: (id: string) => void;
+  snapConfig: SnapConfig;
+  onUpdateSnapConfig: (patch: Partial<SnapConfig>) => void;
+  arrayPreview: ArrayPreviewConfig | null;
+  onUpdateArrayPreview: (cfg: ArrayPreviewConfig | null) => void;
+  onApplyArrayCopy: () => void;
+  customLights: CustomLightItem[];
+  onAddCustomLight: (kind: CustomLightKind) => void;
+  onUpdateCustomLight: (id: string, patch: Partial<CustomLightItem>) => void;
+  onDeleteCustomLight: (id: string) => void;
+  audioEmitters: AudioEmitterItem[];
+  onAddAudioEmitter: (preset: AudioEmitterPreset) => void;
+  onUpdateAudioEmitter: (id: string, patch: Partial<AudioEmitterItem>) => void;
+  onDeleteAudioEmitter: (id: string) => void;
+  hotspots: ArchitecturalHotspot[];
+  onAddHotspot: () => void;
+  onUpdateHotspot: (id: string, patch: Partial<ArchitecturalHotspot>) => void;
+  onDeleteHotspot: (id: string) => void;
+  onTriggerHotspot: (hs: ArchitecturalHotspot) => void;
   selectedTarget: SelectedTarget;
   onSelectTarget: (target: SelectedTarget) => void;
   environment: EnvironmentState;
+  customMoods: CustomLightingMood[];
+  onSaveCustomMood: () => void;
+  onApplyCustomMood: (mood: CustomLightingMood) => void;
   onUpdateEnvironment: (patch: Partial<EnvironmentState>) => void;
   onApplyLightingPreset: (preset: LightingPreset) => void;
   onCycleLighting: () => void;
@@ -142,8 +210,12 @@ interface StudioWorkspaceProps {
   designVariants: DesignVariantItem[];
   activeVariantId: string;
   onSelectVariant: (id: string) => void;
+  showMiniMap: boolean;
+  onToggleMiniMap: () => void;
+  lastAutoSaveIso: string | null;
   telemetry: ViewportTelemetry;
   onTelemetry: (tel: ViewportTelemetry) => void;
+  onGamepadStateChange: (info: { connectedName: string | null; activeDevice: InputDeviceKind }) => void;
   updateStatus: UpdateCheckResult;
   onBackToHub: () => void;
   onOpenSettingsOverlay: () => void;
@@ -151,6 +223,11 @@ interface StudioWorkspaceProps {
   onOpenImportModal: (mode: 'glb' | 'sadeem') => void;
   onOpenPbrImportModal: () => void;
   onOpenAutoMapModal: () => void;
+  onOpenSmartReloadModal: () => void;
+  onOpenSceneHealthModal: () => void;
+  onOpenLaunchConfigModal: () => void;
+  onOpenStandaloneExportModal: () => void;
+  onOpenCaptureVideoModal: () => void;
   onRequestResetOverrides: () => void;
   onSaveProjectLocal: () => void;
   onCapturePng: () => void;
@@ -158,29 +235,31 @@ interface StudioWorkspaceProps {
 }
 
 export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
-  const { lang, settings, studioMode, cleanCapture, zenMode } = props;
+  const { lang, settings, studioMode, cleanCapture, zenMode, playMode } = props;
 
   const [showOutliner, setShowOutliner] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'view' | 'render' | null>(null);
-
-  // Outliner filter & collapsed groups
   const [outlinerQuery, setOutlinerQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-
-  // Bottom dock state
   const [dockTab, setDockTab] = useState<BottomDockTab>('materials');
+  const [furnishSubTab, setFurnishSubTab] = useState<FurnishSubTab>('furniture');
   const [matSearch, setMatSearch] = useState('');
   const [matCategory, setMatCategory] = useState<MaterialCategoryId | 'all' | 'favorites' | 'recents'>('all');
   const [dockVisibleLimit, setDockVisibleLimit] = useState(40);
+  const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
 
-  const hideChrome = cleanCapture;
-  const hideDock = cleanCapture || zenMode || studioMode === 'walk';
+  const hideChrome = cleanCapture || playMode;
+  const hideDock = cleanCapture || playMode || zenMode || studioMode === 'walk';
 
   const activeMaterial =
     props.materials.find((m) => m.id === props.activeMaterialId) ?? props.materials[0];
 
-  // Resolve currently selected surface override (or base material) for the Inspector
+  const sceneHealth = useMemo(
+    () => evaluateSceneHealth(props.sceneNodes, props.placedFurniture),
+    [props.sceneNodes, props.placedFurniture],
+  );
+
   const selectedSurfaceOverride = useMemo(() => {
     if (props.selectedTarget.kind !== 'surface' || !props.selectedTarget.nodeId) return null;
     const faceId = props.selectedTarget.faceIds?.[0] ?? 0;
@@ -210,6 +289,21 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
   const selectedFurniture =
     props.selectedTarget.kind === 'furniture'
       ? props.placedFurniture.find((f) => f.id === props.selectedTarget.furnitureId) ?? null
+      : null;
+
+  const selectedLight =
+    props.selectedTarget.kind === 'light'
+      ? props.customLights.find((l) => l.id === props.selectedTarget.lightId) ?? null
+      : null;
+
+  const selectedAudio =
+    props.selectedTarget.kind === 'audio'
+      ? props.audioEmitters.find((a) => a.id === props.selectedTarget.audioId) ?? null
+      : null;
+
+  const selectedHotspot =
+    props.selectedTarget.kind === 'hotspot'
+      ? props.hotspots.find((h) => h.id === props.selectedTarget.hotspotId) ?? null
       : null;
 
   const filteredMaterials = useMemo(() => {
@@ -267,7 +361,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
     return String(n);
   };
 
-  // Helper to update or lazily create a surface override when user adjusts PBR sliders in Inspector
   const mutateInspectedSurface = (patch: Partial<MaterialOverride>) => {
     if (selectedSurfaceOverride) {
       props.onUpdateActiveOverride(selectedSurfaceOverride.id, patch);
@@ -285,7 +378,42 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
     }
   };
 
+  const updateSunPath = (patch: Partial<EnvironmentState['sunPath']>) => {
+    const nextSp = { ...props.environment.sunPath, ...patch };
+    const solar = computeSolarPosition(
+      nextSp.lat,
+      nextSp.month,
+      nextSp.hour,
+      nextSp.northDeg,
+    );
+    props.onUpdateEnvironment({
+      sunPath: nextSp,
+      timeOfDayHours: nextSp.hour,
+      sunAzimuthDeg: solar.azimuthDeg,
+      sunElevationDeg: Math.max(4, solar.elevationDeg),
+    });
+  };
+
   const hasUpdateDot = props.updateStatus.status === 'update_available';
+  const solarComputed = computeSolarPosition(
+    props.environment.sunPath.lat,
+    props.environment.sunPath.month,
+    props.environment.sunPath.hour,
+    props.environment.sunPath.northDeg,
+  );
+
+  const handleToggleAudioPreview = (em: AudioEmitterItem) => {
+    if (previewingAudioId === em.id) {
+      spatialAudioEngine.stop();
+      setPreviewingAudioId(null);
+      return;
+    }
+    const volPct = settings.audioMasterMute
+      ? 0
+      : Math.max(5, Math.round(em.volumePct * (settings.volAmbient / 100)));
+    spatialAudioEngine.preview(em.preset, volPct, em.indoorLowPassMuffling);
+    setPreviewingAudioId(em.id);
+  };
 
   return (
     <div
@@ -293,28 +421,27 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
       onClick={() => openMenu && setOpenMenu(null)}
     >
       {/* ===================================================================== */}
-      {/* TOP COMMAND BAR (compact single-line, hidden in Clean Capture)         */}
+      {/* TOP COMMAND BAR (hidden in Clean Capture & Standalone Play Mode)       */}
       {/* ===================================================================== */}
       {!hideChrome && (
-        <header className="relative z-50 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2.5">
-          {/* Start Zone: Brand mark + File/Edit/View/Render menus */}
-          <div className="flex items-center gap-1 min-w-0">
+        <header className="relative z-50 flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2">
+          {/* Start Zone: Brand + File/Edit/View/Render + Undo/Redo/History */}
+          <div className="flex items-center gap-0.5 min-w-0">
             <button
               type="button"
               onClick={props.onBackToHub}
               aria-label={t(lang, 'fileBackToHub')}
               title={t(lang, 'fileBackToHub')}
-              className="flex items-center gap-1.5 rounded-md pe-2 ps-1 py-1 hover:bg-[var(--sadeem-elevated)] shrink-0"
+              className="flex items-center gap-1.5 rounded-md pe-1.5 ps-1 py-1 hover:bg-[var(--sadeem-elevated)] shrink-0"
             >
               <SadeemIconMark size={24} />
-              <span className="hidden xl:inline text-xs font-bold tracking-tight" translate="no">
+              <span className="hidden 2xl:inline text-xs font-bold tracking-tight" translate="no">
                 {lang === 'ar' ? 'سديم' : 'SADEEM'}
               </span>
             </button>
 
             <div className="mx-0.5 h-4 w-px bg-[var(--sadeem-border)]" aria-hidden="true" />
 
-            {/* Dropdown Menus */}
             {(
               [
                 { id: 'file', label: t(lang, 'menuFile') },
@@ -338,161 +465,77 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </button>
 
                 {openMenu === menu.id && (
-                  <div className="absolute start-0 top-9 z-110 w-60 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-1 shadow-xl text-xs">
+                  <div className="absolute start-0 top-9 z-110 w-64 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] p-1 shadow-xl text-xs">
                     {menu.id === 'file' && (
                       <>
+                        <MenuBtn label={t(lang, 'fileBackToHub')} onClick={() => { setOpenMenu(null); props.onBackToHub(); }} />
+                        <MenuBtn label={t(lang, 'fileNewProject')} shortcut="GLB/FBX" onClick={() => { setOpenMenu(null); props.onOpenImportModal('glb'); }} />
+                        <MenuBtn label={t(lang, 'fileOpenProject')} shortcut=".sadeem" onClick={() => { setOpenMenu(null); props.onOpenImportModal('sadeem'); }} />
+                        <MenuBtn label={t(lang, 'fileSave')} shortcut="Ctrl+S" onClick={() => { setOpenMenu(null); props.onSaveProjectLocal(); }} />
                         <MenuBtn
-                          label={t(lang, 'fileBackToHub')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onBackToHub();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'fileNewProject')}
-                          shortcut="Ctrl+N"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenImportModal('glb');
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'fileOpenProject')}
-                          shortcut="Ctrl+O"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenImportModal('sadeem');
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'fileSave')}
-                          shortcut="Ctrl+S"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onSaveProjectLocal();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'fileRelinkGlb')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenImportModal('glb');
-                          }}
+                          label={lang === 'ar' ? 'إعادة التحميل الذكية (Smart Reload Diff)' : 'Smart Reload / Live Re-Import'}
+                          onClick={() => { setOpenMenu(null); props.onOpenSmartReloadModal(); }}
                         />
                         <div className="my-1 border-t border-[var(--sadeem-border)]" />
                         <MenuBtn
-                          label={t(lang, 'fileInspectJson')}
-                          shortcut="JSON"
+                          label={lang === 'ar' ? 'تخصيص شاشة الإطلاق والكيوسك' : 'Customize Launch Screen & Kiosk'}
+                          onClick={() => { setOpenMenu(null); props.onOpenLaunchConfigModal(); }}
+                        />
+                        <MenuBtn
+                          label={lang === 'ar' ? 'تصدير تطبيق مستقل (.exe Preset)' : 'Export Standalone App (.exe Preset)'}
                           accent
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenJsonModal();
-                          }}
+                          onClick={() => { setOpenMenu(null); props.onOpenStandaloneExportModal(); }}
+                        />
+                        <MenuBtn
+                          label={t(lang, 'fileInspectJson')}
+                          shortcut="v1.1"
+                          onClick={() => { setOpenMenu(null); props.onOpenJsonModal(); }}
                         />
                       </>
                     )}
                     {menu.id === 'edit' && (
                       <>
+                        <MenuBtn label={t(lang, 'editUndo')} shortcut="Ctrl+Z" disabled={!props.canUndo} onClick={() => { setOpenMenu(null); props.onUndo(); }} />
+                        <MenuBtn label={t(lang, 'editRedo')} shortcut="Ctrl+Y" disabled={!props.canRedo} onClick={() => { setOpenMenu(null); props.onRedo(); }} />
                         <MenuBtn
-                          label={t(lang, 'editUndo')}
-                          shortcut="Ctrl+Z"
-                          disabled={!props.canUndo}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onUndo();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'editRedo')}
-                          shortcut="Ctrl+Y"
-                          disabled={!props.canRedo}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onRedo();
-                          }}
+                          label={lang === 'ar' ? `سجل التعديلات (${props.historyCount} خطوة)` : `History Stack (${props.historyCount} steps)`}
+                          onClick={() => { setOpenMenu(null); props.onOpenHistoryDrawer(); }}
                         />
                         <div className="my-1 border-t border-[var(--sadeem-border)]" />
-                        <MenuBtn
-                          label={t(lang, 'editAutoMap')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenAutoMapModal();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'editResetOverrides')}
-                          danger
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onRequestResetOverrides();
-                          }}
-                        />
+                        <MenuBtn label={t(lang, 'editAutoMap')} onClick={() => { setOpenMenu(null); props.onOpenAutoMapModal(); }} />
+                        <MenuBtn label={t(lang, 'editResetOverrides')} danger onClick={() => { setOpenMenu(null); props.onRequestResetOverrides(); }} />
                       </>
                     )}
                     {menu.id === 'view' && (
                       <>
+                        <MenuBtn label={t(lang, 'viewToggleOutliner')} onClick={() => { setOpenMenu(null); setShowOutliner((v) => !v); }} />
+                        <MenuBtn label={t(lang, 'viewToggleInspector')} onClick={() => { setOpenMenu(null); setShowInspector((v) => !v); }} />
+                        <MenuBtn label={t(lang, 'viewToggleDock')} shortcut="Tab" onClick={() => { setOpenMenu(null); props.onToggleZenMode(); }} />
                         <MenuBtn
-                          label={t(lang, 'viewToggleOutliner')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            setShowOutliner((v) => !v);
-                          }}
+                          label={lang === 'ar' ? 'خريطة المسقط المصغرة (Mini-Map 2D)' : 'Toggle 2D Floor Plan Mini-Map'}
+                          onClick={() => { setOpenMenu(null); props.onToggleMiniMap(); }}
                         />
                         <MenuBtn
-                          label={t(lang, 'viewToggleInspector')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            setShowInspector((v) => !v);
-                          }}
+                          label={lang === 'ar' ? 'تقرير المجسم وحارس المضلعات' : 'Scene Health & Model Report'}
+                          onClick={() => { setOpenMenu(null); props.onOpenSceneHealthModal(); }}
                         />
-                        <MenuBtn
-                          label={t(lang, 'viewToggleDock')}
-                          shortcut="Tab"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onToggleZenMode();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'viewCleanCapture')}
-                          shortcut="P"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onToggleCleanCapture();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'viewResetCamera')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.viewportRef.current?.resetCameraHome();
-                          }}
-                        />
+                        <div className="my-1 border-t border-[var(--sadeem-border)]" />
+                        <MenuBtn label={t(lang, 'viewCleanCapture')} shortcut="P" onClick={() => { setOpenMenu(null); props.onToggleCleanCapture(); }} />
+                        <MenuBtn label={t(lang, 'viewResetCamera')} onClick={() => { setOpenMenu(null); props.viewportRef.current?.resetCameraHome(); }} />
                       </>
                     )}
                     {menu.id === 'render' && (
                       <>
                         <MenuBtn
-                          label={t(lang, 'renderScreenshot')}
-                          shortcut="PNG"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onCapturePng();
-                          }}
+                          label={lang === 'ar' ? 'التقاط 2× PNG وطابور فيديو الدرون' : 'High-Res PNG & Drone Video Queue'}
+                          accent
+                          onClick={() => { setOpenMenu(null); props.onOpenCaptureVideoModal(); }}
                         />
+                        <MenuBtn label={t(lang, 'renderScreenshot')} shortcut="PNG" onClick={() => { setOpenMenu(null); props.onCapturePng(); }} />
+                        <MenuBtn label={t(lang, 'renderPlayTour')} onClick={() => { setOpenMenu(null); props.onToggleTour(); }} />
                         <MenuBtn
-                          label={t(lang, 'renderPlayTour')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onToggleTour();
-                          }}
-                        />
-                        <MenuBtn
-                          label={t(lang, 'fileInspectJson')}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            props.onOpenJsonModal();
-                          }}
+                          label={lang === 'ar' ? 'إعداد العرض التلقائي (Auto-Kiosk)' : 'Auto-Kiosk Exhibition Mode'}
+                          onClick={() => { setOpenMenu(null); props.onOpenLaunchConfigModal(); }}
                         />
                       </>
                     )}
@@ -501,8 +544,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               </div>
             ))}
 
-            {/* Quick Undo / Redo Buttons */}
-            <div className="hidden md:flex items-center gap-0.5 ms-1">
+            {/* Undo / Redo / History Drawer */}
+            <div className="hidden md:flex items-center gap-0.5 ms-0.5">
               <button
                 type="button"
                 disabled={!props.canUndo}
@@ -523,59 +566,81 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               >
                 <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
+              <button
+                type="button"
+                onClick={props.onOpenHistoryDrawer}
+                aria-label={lang === 'ar' ? 'سجل التعديلات' : 'History Stack'}
+                title={lang === 'ar' ? 'سجل التعديلات (50 خطوة)' : 'History Stack (50 steps)'}
+                className="flex h-7 w-7 items-center justify-center rounded text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
           </div>
 
-          {/* Center Zone: Primary Mode Switcher (Select | Paint Face | Furnish | Walk) */}
-          <div
-            role="tablist"
-            aria-label="Studio Mode"
-            className="flex items-center gap-0.5 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5 shrink-0"
-          >
-            {(
-              [
-                { id: 'select', label: t(lang, 'modeSelect'), icon: MousePointer2 },
-                { id: 'paint', label: t(lang, 'modePaint'), icon: Paintbrush },
-                { id: 'furnish', label: t(lang, 'modeFurnish'), icon: Armchair },
-                { id: 'walk', label: t(lang, 'modeWalk'), icon: Footprints },
-              ] as Array<{
-                id: StudioMode;
-                label: string;
-                icon: React.ComponentType<{ className?: string }>;
-              }>
-            ).map((mode) => {
-              const Icon = mode.icon;
-              const active = studioMode === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    props.onStudioModeChange(mode.id);
-                    if (mode.id === 'furnish') setDockTab('furniture');
-                    if (mode.id === 'paint') setDockTab('materials');
-                  }}
-                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold ${
-                    active
-                      ? 'bg-[#4EB6F2] text-[#071A26]'
-                      : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{mode.label}</span>
-                </button>
-              );
-            })}
+          {/* Center Zone: Primary Mode Switcher + Standalone Play Mode [F5] */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              role="tablist"
+              aria-label="Studio Mode"
+              className="flex items-center gap-0.5 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5"
+            >
+              {(
+                [
+                  { id: 'select', label: t(lang, 'modeSelect'), icon: MousePointer2 },
+                  { id: 'paint', label: t(lang, 'modePaint'), icon: Paintbrush },
+                  { id: 'furnish', label: t(lang, 'modeFurnish'), icon: Armchair },
+                  { id: 'walk', label: t(lang, 'modeWalk'), icon: Footprints },
+                ] as Array<{ id: StudioMode; label: string; icon: React.ComponentType<{ className?: string }> }>
+              ).map((mode) => {
+                const Icon = mode.icon;
+                const active = studioMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      props.onStudioModeChange(mode.id);
+                      if (mode.id === 'furnish') setDockTab('furniture');
+                      if (mode.id === 'paint') setDockTab('materials');
+                    }}
+                    className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold ${
+                      active
+                        ? 'bg-[#4EB6F2] text-[#071A26]'
+                        : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Feature 1: Standalone Play Mode [F5] */}
+            <button
+              type="button"
+              onClick={props.onEnterPlayMode}
+              title={lang === 'ar' ? 'وضع العرض التفاعلي (F5)' : 'Standalone Play Mode (F5)'}
+              className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[#35A0E0] bg-[#4EB6F2] px-2.5 py-1 text-xs font-bold text-[#071A26] hover:bg-[#64C2F6]"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              <span>{lang === 'ar' ? 'تشغيل العرض' : 'Play'}</span>
+              <span dir="ltr" className="hidden xl:inline font-mono-tabular text-[10px] opacity-75">
+                F5
+              </span>
+            </button>
           </div>
 
-          {/* End Zone: Lighting Switch, Section Box, Measure, Clean Capture, FPS/VRAM/Poly, Settings */}
+          {/* End Zone: 4 Moods, Section, Ruler, MiniMap, Capture, Health Pill, FPS, Settings */}
           <div className="flex items-center gap-1 shrink-0">
-            {/* Lighting Presets */}
+            {/* Feature 18: 4 Saved Lighting Moods */}
             <div className="hidden lg:flex items-center rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5">
               {(
                 [
+                  { id: 'morning', icon: Sunrise, label: lang === 'ar' ? 'صباح' : 'Morning' },
                   { id: 'day', icon: Sun, label: t(lang, 'lightDay') },
                   { id: 'evening', icon: Sunset, label: t(lang, 'lightEvening') },
                   { id: 'night', icon: Moon, label: t(lang, 'lightNight') },
@@ -590,14 +655,13 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     onClick={() => props.onApplyLightingPreset(lt.id)}
                     aria-label={lt.label}
                     title={lt.label}
-                    className={`flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium ${
+                    className={`flex h-6 w-6 items-center justify-center rounded ${
                       active
-                        ? 'bg-[#4EB6F2] text-[#071A26] font-semibold'
+                        ? 'bg-[#4EB6F2] text-[#071A26]'
                         : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden 2xl:inline">{lt.label}</span>
                   </button>
                 );
               })}
@@ -605,9 +669,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
 
             <button
               type="button"
-              onClick={() =>
-                props.onUpdateSectionBox({ ...props.sectionBox, enabled: !props.sectionBox.enabled })
-              }
+              onClick={() => props.onUpdateSectionBox({ ...props.sectionBox, enabled: !props.sectionBox.enabled })}
               aria-label={t(lang, 'sectionBox')}
               title={t(lang, 'sectionBox')}
               className={`flex h-7 w-7 items-center justify-center rounded-md border ${
@@ -623,14 +685,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               type="button"
               onClick={() =>
                 props.onUpdateMeasure({
+                  ...props.measureState,
                   active: !props.measureState.active,
                   pointA: null,
                   pointB: null,
+                  polygonPoints: [],
                   distanceMeters: null,
+                  deltaXZ: null,
+                  deltaY: null,
+                  areaM2: null,
                 })
               }
               aria-label={t(lang, 'measureTool')}
-              title={t(lang, 'measureTool')}
+              title={`${t(lang, 'measureTool')} (M)`}
               className={`flex h-7 w-7 items-center justify-center rounded-md border ${
                 props.measureState.active
                   ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
@@ -642,33 +709,75 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
 
             <button
               type="button"
-              onClick={props.onToggleCleanCapture}
-              aria-label={t(lang, 'cleanCapture')}
-              title={`${t(lang, 'cleanCapture')} (P)`}
+              onClick={props.onToggleMiniMap}
+              aria-label={lang === 'ar' ? 'خريطة المسقط 2D' : '2D Mini-Map'}
+              title={lang === 'ar' ? 'خريطة المسقط 2D' : '2D Mini-Map'}
+              className={`flex h-7 w-7 items-center justify-center rounded-md border ${
+                props.showMiniMap
+                  ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                  : 'border-transparent text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={props.onOpenCaptureVideoModal}
+              aria-label={lang === 'ar' ? 'التقاط PNG وطابور الفيديو' : 'Capture & Video Queue'}
+              title={lang === 'ar' ? 'التقاط 2× PNG وفيديو الدرون' : 'High-Res PNG & Video Queue'}
               className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
             >
               <Camera className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
 
-            {/* Live FPS / VRAM / Polycount readout (physically LTR, tabular-nums, clean unboxed separators) */}
+            {/* Feature 10: Scene Health Pill */}
+            <button
+              type="button"
+              onClick={props.onOpenSceneHealthModal}
+              title={lang === 'ar' ? 'حارس المضلعات وصحة المشهد' : 'Polycount Guard & Scene Health'}
+              className={`hidden xl:flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                sceneHealth.status === 'heavy'
+                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                  : sceneHealth.status === 'moderate'
+                    ? 'border-[#4EB6F2]/50 bg-[#4EB6F2]/10 text-[#4EB6F2]'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              <Activity className="h-3 w-3" aria-hidden="true" />
+              <span className="capitalize">
+                {sceneHealth.status === 'heavy'
+                  ? lang === 'ar'
+                    ? 'ثقيل'
+                    : 'Heavy'
+                  : sceneHealth.status === 'moderate'
+                    ? lang === 'ar'
+                      ? 'متوسط'
+                      : 'Moderate'
+                    : lang === 'ar'
+                      ? 'مثالي'
+                      : 'Optimal'}
+              </span>
+            </button>
+
+            {/* Live FPS / VRAM readout (LTR) */}
             <div
               dir="ltr"
               translate="no"
-              className="hidden xl:flex items-center gap-1.5 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--sadeem-muted)]"
+              className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--sadeem-muted)]"
             >
               <span className="text-[var(--sadeem-text)]">{props.telemetry.fps} FPS</span>
               <span aria-hidden="true">·</span>
-              <span>{props.telemetry.vramMb} MB VRAM</span>
-              <span aria-hidden="true">·</span>
-              <span>{compactNumber(props.telemetry.triangles)} tris</span>
+              <span>{props.telemetry.vramMb} MB</span>
+              {(props.telemetry.adaptiveThrottleLevel ?? 0) > 0 && (
+                <span className="text-amber-400">· Guard L{props.telemetry.adaptiveThrottleLevel}</span>
+              )}
             </div>
 
-            {/* Panel toggles */}
             <button
               type="button"
               onClick={() => setShowOutliner((v) => !v)}
               aria-label={t(lang, 'viewToggleOutliner')}
-              title={t(lang, 'viewToggleOutliner')}
               className={`flex h-7 w-7 items-center justify-center rounded-md ${
                 showOutliner ? 'text-[var(--sadeem-accent-text)]' : 'text-[var(--sadeem-muted)]'
               } hover:bg-[var(--sadeem-elevated)]`}
@@ -679,7 +788,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               type="button"
               onClick={() => setShowInspector((v) => !v)}
               aria-label={t(lang, 'viewToggleInspector')}
-              title={t(lang, 'viewToggleInspector')}
               className={`flex h-7 w-7 items-center justify-center rounded-md ${
                 showInspector ? 'text-[var(--sadeem-accent-text)]' : 'text-[var(--sadeem-muted)]'
               } hover:bg-[var(--sadeem-elevated)]`}
@@ -691,15 +799,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
               type="button"
               onClick={props.onOpenSettingsOverlay}
               aria-label={t(lang, 'navSettings')}
-              title={t(lang, 'navSettings')}
               className="relative flex h-7 w-7 items-center justify-center rounded-md text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
             >
               <Settings className="h-4 w-4" aria-hidden="true" />
               {hasUpdateDot && (
-                <span
-                  className="absolute top-1 end-1 h-2 w-2 rounded-full bg-red-500"
-                  aria-label={t(lang, 'updatesAvailable')}
-                />
+                <span className="absolute top-1 end-1 h-2 w-2 rounded-full bg-red-500" />
               )}
             </button>
           </div>
@@ -710,20 +814,79 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
       {/* MIDDLE WORKSPACE ROW: Outliner + 3D Viewport (>=70%) + Inspector       */}
       {/* ===================================================================== */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* LEFT COLLAPSIBLE PANEL — OUTLINER */}
+        {/* LEFT COLLAPSIBLE PANEL — OUTLINER + LEVELS ISOLATION (Feature 16) */}
         {!hideChrome && showOutliner && studioMode !== 'walk' && (
           <aside className="flex w-56 shrink-0 flex-col border-e border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs">
             <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] px-3 py-2">
               <span className="font-bold text-[var(--sadeem-text)]">{t(lang, 'outlinerTitle')}</span>
-              {props.isolatedNodeId && (
+              {(props.isolatedNodeId || props.isolatedLevelId) && (
                 <button
                   type="button"
-                  onClick={() => props.onToggleIsolateNode(props.isolatedNodeId!)}
+                  onClick={() => {
+                    if (props.isolatedNodeId) props.onToggleIsolateNode(props.isolatedNodeId);
+                    if (props.isolatedLevelId) props.onToggleIsolateLevel(null);
+                  }}
                   className="text-[11px] font-semibold text-[var(--sadeem-accent-text)] hover:underline"
                 >
                   {t(lang, 'unisolate')}
                 </button>
               )}
+            </div>
+
+            {/* Feature 16: Floor / Level & Roof Isolation Strip */}
+            <div className="border-b border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-bold text-[var(--sadeem-muted)]">
+                <span className="flex items-center gap-1">
+                  <Layers className="h-3 w-3 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                  <span>{lang === 'ar' ? 'الأدوار والسقف' : 'Levels & Roof'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => props.onToggleIsolateLevel(null)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    props.isolatedLevelId === null
+                      ? 'bg-[#4EB6F2] text-[#071A26]'
+                      : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
+                  }`}
+                >
+                  {lang === 'ar' ? 'الكل' : 'All'}
+                </button>
+              </div>
+              <div className="space-y-0.5">
+                {props.levels.map((lv) => {
+                  const isIso = props.isolatedLevelId === lv.id;
+                  return (
+                    <div
+                      key={lv.id}
+                      className={`flex items-center justify-between rounded px-1.5 py-1 text-[11px] ${
+                        isIso
+                          ? 'bg-[#4EB6F2]/20 text-[var(--sadeem-accent-text)] font-semibold'
+                          : 'hover:bg-[var(--sadeem-elevated)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => props.onToggleIsolateLevel(isIso ? null : lv.id)}
+                        className="min-w-0 flex-1 truncate text-start"
+                      >
+                        {lang === 'ar' ? lv.nameAr : lv.nameEn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => props.onToggleLevelVisibility(lv.id)}
+                        aria-label={`Toggle ${lv.nameEn}`}
+                        className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
+                      >
+                        {lv.visible ? (
+                          <Eye className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <EyeOff className="h-3 w-3 opacity-45" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="border-b border-[var(--sadeem-border)] p-2">
@@ -765,11 +928,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       <span className="truncate">{title}</span>
                       <span className="flex items-center gap-1 font-mono-tabular">
                         <span>{items.length}</span>
-                        {collapsed ? (
-                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
-                        ) : (
-                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
-                        )}
+                        {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
                       </span>
                     </button>
 
@@ -805,10 +964,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                     {lang === 'ar' ? node.labelAr : node.labelEn}
                                   </span>
                                   {node.highPolyWarning && (
-                                    <AlertTriangle
-                                      className="h-3 w-3 shrink-0 text-[var(--sadeem-amber)]"
-                                      aria-label={t(lang, 'highPolyWarning')}
-                                    />
+                                    <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--sadeem-amber)]" />
                                   )}
                                 </div>
                                 <div
@@ -819,7 +975,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                       : 'text-[var(--sadeem-muted)]'
                                   }`}
                                 >
-                                  {compactNumber(node.vertices)} verts
+                                  {compactNumber(node.triangles)} tris
                                 </div>
                               </button>
 
@@ -828,29 +984,27 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                   type="button"
                                   onClick={props.onToggleDoor}
                                   aria-label={t(lang, 'toggleDoor')}
-                                  title={t(lang, 'toggleDoor')}
                                   className={`flex h-5 w-5 items-center justify-center rounded ${
                                     props.doorOpen
                                       ? 'text-[var(--sadeem-accent-text)]'
                                       : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
                                   }`}
                                 >
-                                  <DoorOpen className="h-3 w-3" aria-hidden="true" />
+                                  <DoorOpen className="h-3 w-3" />
                                 </button>
                               )}
 
                               <button
                                 type="button"
                                 onClick={() => props.onToggleIsolateNode(node.id)}
-                                aria-label={`${t(lang, 'isolate')} ${node.labelEn}`}
-                                title={t(lang, 'isolate')}
+                                aria-label={`Isolate ${node.labelEn}`}
                                 className={`flex h-5 w-5 items-center justify-center rounded ${
                                   props.isolatedNodeId === node.id
                                     ? 'text-[var(--sadeem-accent-text)]'
                                     : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
                                 }`}
                               >
-                                <Focus className="h-3 w-3" aria-hidden="true" />
+                                <Focus className="h-3 w-3" />
                               </button>
 
                               <button
@@ -860,9 +1014,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                 className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
                               >
                                 {node.locked ? (
-                                  <Lock className="h-3 w-3 text-[var(--sadeem-amber)]" aria-hidden="true" />
+                                  <Lock className="h-3 w-3 text-[var(--sadeem-amber)]" />
                                 ) : (
-                                  <Unlock className="h-3 w-3 opacity-50" aria-hidden="true" />
+                                  <Unlock className="h-3 w-3 opacity-50" />
                                 )}
                               </button>
 
@@ -872,17 +1026,12 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                 aria-label={`Toggle visibility ${node.labelEn}`}
                                 className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
                               >
-                                {node.visible ? (
-                                  <Eye className="h-3 w-3" aria-hidden="true" />
-                                ) : (
-                                  <EyeOff className="h-3 w-3 opacity-45" aria-hidden="true" />
-                                )}
+                                {node.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 opacity-45" />}
                               </button>
                             </div>
                           );
                         })}
 
-                        {/* Also show dynamically placed user furniture inside Furniture group */}
                         {key === 'furniture' &&
                           props.placedFurniture.map((pf) => (
                             <div
@@ -896,45 +1045,81 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  props.onSelectTarget({
-                                    kind: 'furniture',
-                                    furnitureId: pf.id,
-                                    nodeId: pf.id,
-                                  })
+                                  props.onSelectTarget({ kind: 'furniture', furnitureId: pf.id, nodeId: pf.id })
                                 }
                                 className="min-w-0 flex-1 text-start"
                               >
                                 <div className="truncate text-[11px] font-medium">{pf.name}</div>
-                                <div
-                                  dir="ltr"
-                                  className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]"
-                                >
+                                <div dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
                                   {compactNumber(pf.triangles)} tris
                                 </div>
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  props.onUpdateFurniture(pf.id, { visible: !pf.visible })
-                                }
-                                aria-label={`Toggle visibility ${pf.name}`}
-                                className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]"
+                                onClick={() => props.onUpdateFurniture(pf.id, { visible: !pf.visible })}
+                                className="flex h-5 w-5 items-center justify-center rounded text-[var(--sadeem-muted)]"
                               >
-                                {pf.visible ? (
-                                  <Eye className="h-3 w-3" aria-hidden="true" />
-                                ) : (
-                                  <EyeOff className="h-3 w-3 opacity-45" aria-hidden="true" />
-                                )}
+                                {pf.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 opacity-45" />}
                               </button>
                             </div>
                           ))}
+
+                        {key === 'lights_probes' && (
+                          <>
+                            {props.customLights.map((lt) => (
+                              <button
+                                key={lt.id}
+                                type="button"
+                                onClick={() => props.onSelectTarget({ kind: 'light', lightId: lt.id })}
+                                className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] ${
+                                  props.selectedTarget.lightId === lt.id
+                                    ? 'bg-[#4EB6F2]/18 text-[var(--sadeem-accent-text)] font-semibold'
+                                    : 'hover:bg-[var(--sadeem-elevated)]'
+                                }`}
+                              >
+                                <Lightbulb className="h-3 w-3 shrink-0 text-amber-300" />
+                                <span className="truncate">{lt.name}</span>
+                              </button>
+                            ))}
+                            {props.audioEmitters.map((em) => (
+                              <button
+                                key={em.id}
+                                type="button"
+                                onClick={() => props.onSelectTarget({ kind: 'audio', audioId: em.id })}
+                                className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] ${
+                                  props.selectedTarget.audioId === em.id
+                                    ? 'bg-[#4EB6F2]/18 text-[var(--sadeem-accent-text)] font-semibold'
+                                    : 'hover:bg-[var(--sadeem-elevated)]'
+                                }`}
+                              >
+                                <Volume2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                                <span className="truncate">{em.name}</span>
+                              </button>
+                            ))}
+                            {props.hotspots.map((hs) => (
+                              <button
+                                key={hs.id}
+                                type="button"
+                                onClick={() => props.onSelectTarget({ kind: 'hotspot', hotspotId: hs.id })}
+                                className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] ${
+                                  props.selectedTarget.hotspotId === hs.id
+                                    ? 'bg-[#4EB6F2]/18 text-[var(--sadeem-accent-text)] font-semibold'
+                                    : 'hover:bg-[var(--sadeem-elevated)]'
+                                }`}
+                              >
+                                <MapPin className="h-3 w-3 shrink-0 text-[#4EB6F2]" />
+                                <span className="truncate">{lang === 'ar' ? hs.titleAr : hs.titleEn}</span>
+                              </button>
+                            ))}
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
                 );
               })}
 
-              {/* Saved Cameras Group in Outliner */}
+              {/* Cameras & Variants in Outliner */}
               <div>
                 <button
                   type="button"
@@ -953,7 +1138,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                         onClick={() => props.onJumpToCamera(c)}
                         className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[var(--sadeem-text)] hover:bg-[var(--sadeem-elevated)]"
                       >
-                        <Camera className="h-3 w-3 shrink-0 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
+                        <Camera className="h-3 w-3 shrink-0 text-[var(--sadeem-accent-text)]" />
                         <span className="truncate">{lang === 'ar' ? c.nameAr : c.nameEn}</span>
                       </button>
                     ))}
@@ -961,7 +1146,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 )}
               </div>
 
-              {/* Design Variants Group in Outliner */}
               <div>
                 <button
                   type="button"
@@ -1002,6 +1186,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             units={settings.units}
             sceneType={props.project.sceneType}
             studioMode={studioMode}
+            playMode={playMode}
+            playPauseOpen={props.playPauseOpen}
+            walkFlyMode={props.walkFlyMode}
+            onToggleWalkFly={props.onToggleWalkFly}
+            onRequestPlayPause={props.onRequestPlayPause}
             paintScope={props.paintScope}
             onPaintScopeChange={props.onPaintScopeChange}
             eyedropperActive={props.eyedropperActive}
@@ -1012,17 +1201,26 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             activeMaterialId={props.activeMaterialId}
             materialOverrides={props.materialOverrides}
             sceneNodes={props.sceneNodes}
+            levels={props.levels}
+            isolatedLevelId={props.isolatedLevelId}
             isolatedNodeId={props.isolatedNodeId}
             placedFurniture={props.placedFurniture}
             furnitureCatalog={props.furnitureCatalog}
+            customLights={props.customLights}
+            audioEmitters={props.audioEmitters}
+            hotspots={props.hotspots}
             selectedTarget={props.selectedTarget}
             onSelectTarget={props.onSelectTarget}
+            onTriggerHotspot={props.onTriggerHotspot}
             onPaintSurface={props.onPaintSurface}
             onEyedropSurface={props.onEyedropSurface}
             onDropFurnitureAt={(catId, pos) => props.onPlaceFurniture(catId, pos)}
             onUpdateFurniture={props.onUpdateFurniture}
             onDuplicateFurniture={props.onDuplicateFurniture}
             onDeleteFurniture={props.onRequestDeleteFurniture}
+            snapConfig={props.snapConfig}
+            onUpdateSnapConfig={props.onUpdateSnapConfig}
+            arrayPreview={props.arrayPreview}
             environment={props.environment}
             onCycleLighting={props.onCycleLighting}
             sectionBox={props.sectionBox}
@@ -1041,21 +1239,55 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             eyeHeightM={settings.eyeHeightM}
             mouseSensitivity={settings.mouseSensitivity}
             invertY={settings.invertY}
+            inputBindings={settings.inputBindings}
+            adaptiveFpsGuard={settings.adaptiveFpsGuard}
+            adaptiveFpsTarget={settings.adaptiveFpsTarget}
+            renderScale={settings.renderScale}
+            onGamepadStateChange={props.onGamepadStateChange}
             onTelemetry={props.onTelemetry}
             onDiagnosticError={props.onDiagnosticError}
           />
+
+          {/* Feature 25: Floating Interactive 2D Mini-Map (Studio mode, bottom-right, z-50) */}
+          {!hideChrome && props.showMiniMap && (
+            <div className="absolute bottom-3 right-3 z-50">
+              <MiniMap2D
+                lang={lang}
+                cameraPos={props.telemetry.cameraPos ?? [11.2, 6.4, 12.6]}
+                cameraYawDeg={props.telemetry.cameraYawDeg ?? 0}
+                activeLevel={props.isolatedLevelId ?? 'all'}
+                onChangeLevel={(lv) => props.onToggleIsolateLevel(lv === 'all' ? null : lv)}
+                audioEmitters={props.audioEmitters}
+                hotspots={props.hotspots}
+                onTeleport={(pos) => props.viewportRef.current?.teleportTo(pos[0], pos[2], props.isolatedLevelId ?? 'level_0')}
+                onClose={props.onToggleMiniMap}
+              />
+            </div>
+          )}
         </main>
 
         {/* RIGHT COLLAPSIBLE PANEL — CONTEXT-AWARE INSPECTOR */}
         {!hideChrome && showInspector && studioMode !== 'walk' && (
-          <aside className="flex w-[272px] shrink-0 flex-col border-s border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs">
+          <aside className="flex w-[280px] shrink-0 flex-col border-s border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] text-xs">
             <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] px-3 py-2">
               <span className="font-bold text-[var(--sadeem-text)]">
                 {selectedFurniture
                   ? t(lang, 'inspectorFurniture')
-                  : props.selectedTarget.kind === 'surface' || studioMode === 'paint'
-                    ? t(lang, 'inspectorSurface')
-                    : t(lang, 'inspectorEnvironment')}
+                  : selectedLight
+                    ? lang === 'ar'
+                      ? 'مفتش الإضاءة اليدوية'
+                      : 'Custom Light Inspector'
+                    : selectedAudio
+                      ? lang === 'ar'
+                        ? 'مفتش الصوت المكاني'
+                        : 'Spatial Audio Inspector'
+                      : selectedHotspot
+                        ? lang === 'ar'
+                          ? 'مفتش نقطة المعلومات'
+                          : 'Hotspot Inspector'
+                        : props.selectedTarget.kind === 'surface' || studioMode === 'paint'
+                          ? t(lang, 'inspectorSurface')
+                          : t(lang, 'inspectorEnvironment')}
               </span>
               {props.selectedTarget.kind !== 'none' && (
                 <button
@@ -1069,7 +1301,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
-              {/* CASE 1: PLACED FURNITURE INSPECTOR */}
+              {/* CASE 1: PLACED FURNITURE + LINEAR ARRAY COPY (Feature 17) */}
               {selectedFurniture ? (
                 <div className="space-y-3.5">
                   <div>
@@ -1082,7 +1314,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     </div>
                   </div>
 
-                  {/* Position X/Y/Z */}
                   <div className="space-y-1.5" dir="ltr">
                     <div className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
                       {t(lang, 'positionLabel')}
@@ -1090,9 +1321,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     <div className="grid grid-cols-3 gap-1.5">
                       {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
                         <label key={axis} className="space-y-0.5">
-                          <span className="text-[10px] font-mono-tabular text-[var(--sadeem-muted)]">
-                            {axis}
-                          </span>
+                          <span className="text-[10px] font-mono-tabular text-[var(--sadeem-muted)]">{axis}</span>
                           <input
                             type="number"
                             step={0.1}
@@ -1111,80 +1340,164 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     </div>
                   </div>
 
-                  {/* Rotation Y & Scale */}
-                  <div className="space-y-1.5" dir="ltr">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[var(--sadeem-muted)]">{t(lang, 'rotationLabel')} (Y)</span>
-                      <span className="font-mono-tabular">{Math.round(selectedFurniture.rotationDeg[1])}°</span>
-                    </div>
-                    <input
-                      type="range"
+                  <div className="space-y-2" dir="ltr">
+                    <SliderRow
+                      label={`${t(lang, 'rotationLabel')} (Y)`}
+                      value={selectedFurniture.rotationDeg[1]}
                       min={0}
                       max={360}
                       step={props.angleSnapDeg}
-                      value={selectedFurniture.rotationDeg[1]}
-                      onChange={(e) =>
-                        props.onUpdateFurniture(selectedFurniture.id, {
-                          rotationDeg: [0, parseFloat(e.target.value), 0],
-                        })
+                      display={(v) => `${Math.round(v)}°`}
+                      onChange={(v) =>
+                        props.onUpdateFurniture(selectedFurniture.id, { rotationDeg: [0, v, 0] })
                       }
-                      className="sadeem-range w-full"
                     />
-                  </div>
-
-                  <div className="space-y-1.5" dir="ltr">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[var(--sadeem-muted)]">{t(lang, 'scaleLabel')}</span>
-                      <span className="font-mono-tabular">{selectedFurniture.scale[0].toFixed(2)}×</span>
-                    </div>
-                    <input
-                      type="range"
+                    <SliderRow
+                      label={t(lang, 'scaleLabel')}
+                      value={selectedFurniture.scale[0]}
                       min={0.5}
                       max={1.8}
                       step={0.05}
-                      value={selectedFurniture.scale[0]}
-                      onChange={(e) => {
-                        const s = parseFloat(e.target.value);
-                        props.onUpdateFurniture(selectedFurniture.id, { scale: [s, s, s] });
-                      }}
-                      className="sadeem-range w-full"
+                      display={(v) => `${v.toFixed(2)}×`}
+                      onChange={(v) =>
+                        props.onUpdateFurniture(selectedFurniture.id, { scale: [v, v, v] })
+                      }
                     />
                   </div>
 
-                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3">
-                    <label className="flex items-center justify-between">
-                      <span>{t(lang, 'snapToSurfaceLabel')}</span>
-                      <input
-                        type="checkbox"
-                        checked={selectedFurniture.snapToSurface}
-                        onChange={(e) =>
-                          props.onUpdateFurniture(selectedFurniture.id, {
-                            snapToSurface: e.target.checked,
-                          })
+                  {/* Feature 17: Regular Linear Array Copy */}
+                  <div className="space-y-2 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[11px]">
+                        {lang === 'ar' ? 'تكرار مصفوفي خطي (Array Copy)' : 'Linear Array Copy'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateArrayPreview(
+                            props.arrayPreview?.active
+                              ? null
+                              : {
+                                  active: true,
+                                  sourceFurnitureId: selectedFurniture.id,
+                                  count: 4,
+                                  spacingM: 1.2,
+                                  axis: 'x',
+                                  fitTotalDistance: false,
+                                  totalDistanceM: 4.5,
+                                },
+                          )
                         }
-                      />
-                    </label>
-                    <label className="flex items-center justify-between">
-                      <span>{t(lang, 'collisionLabel')}</span>
-                      <input
-                        type="checkbox"
-                        checked={selectedFurniture.collisionEnabled}
-                        onChange={(e) =>
-                          props.onUpdateFurniture(selectedFurniture.id, {
-                            collisionEnabled: e.target.checked,
-                          })
-                        }
-                      />
-                    </label>
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          props.arrayPreview?.active
+                            ? 'bg-[#4EB6F2] text-[#071A26]'
+                            : 'border border-[var(--sadeem-border)] text-[var(--sadeem-accent-text)]'
+                        }`}
+                      >
+                        {props.arrayPreview?.active
+                          ? lang === 'ar'
+                            ? 'إلغاء المعاينة'
+                            : 'Cancel'
+                          : lang === 'ar'
+                            ? 'معاينة'
+                            : 'Preview'}
+                      </button>
+                    </div>
+                    {props.arrayPreview?.active && (
+                      <div className="space-y-2 pt-1" dir="ltr">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] text-[var(--sadeem-muted)]">Count (2–20)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              value={props.arrayPreview.count}
+                              onChange={(e) =>
+                                props.onUpdateArrayPreview({
+                                  ...props.arrayPreview!,
+                                  count: Math.max(2, Math.min(20, parseInt(e.target.value, 10) || 2)),
+                                })
+                              }
+                              className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1 font-mono-tabular text-[11px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] text-[var(--sadeem-muted)]">
+                              {props.arrayPreview.fitTotalDistance ? 'Total Dist (m)' : 'Spacing (m)'}
+                            </span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0.3}
+                              value={
+                                props.arrayPreview.fitTotalDistance
+                                  ? props.arrayPreview.totalDistanceM
+                                  : props.arrayPreview.spacingM
+                              }
+                              onChange={(e) => {
+                                const val = Math.max(0.3, parseFloat(e.target.value) || 1);
+                                props.onUpdateArrayPreview(
+                                  props.arrayPreview!.fitTotalDistance
+                                    ? { ...props.arrayPreview!, totalDistanceM: val }
+                                    : { ...props.arrayPreview!, spacingM: val },
+                                );
+                              }}
+                              className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1 font-mono-tabular text-[11px]"
+                            />
+                          </label>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <div className="flex gap-1">
+                            {(['x', 'z'] as const).map((ax) => (
+                              <button
+                                key={ax}
+                                type="button"
+                                onClick={() => props.onUpdateArrayPreview({ ...props.arrayPreview!, axis: ax })}
+                                className={`rounded px-2 py-0.5 font-mono-tabular font-bold uppercase ${
+                                  props.arrayPreview!.axis === ax
+                                    ? 'bg-[#4EB6F2] text-[#071A26]'
+                                    : 'border border-[var(--sadeem-border)]'
+                                }`}
+                              >
+                                Axis {ax}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="flex items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={props.arrayPreview.fitTotalDistance}
+                              onChange={(e) =>
+                                props.onUpdateArrayPreview({
+                                  ...props.arrayPreview!,
+                                  fitTotalDistance: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>Fit Total</span>
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={props.onApplyArrayCopy}
+                          className="w-full rounded-md bg-[#4EB6F2] py-1.5 text-[11px] font-bold text-[#071A26] hover:bg-[#64C2F6]"
+                        >
+                          {lang === 'ar'
+                            ? `تطبيق المصفوفة (+${props.arrayPreview.count - 1} نسخ)`
+                            : `Apply Array (+${props.arrayPreview.count - 1} copies)`}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-2">
+                  <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => props.onDuplicateFurniture(selectedFurniture.id)}
                       className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] py-1.5 font-semibold hover:bg-[var(--sadeem-elevated)]"
                     >
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Copy className="h-3.5 w-3.5" />
                       <span>{t(lang, 'gizmoDuplicate')}</span>
                     </button>
                     <button
@@ -1192,33 +1505,361 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       onClick={() => props.onRequestDeleteFurniture(selectedFurniture.id)}
                       className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-danger)]/50 py-1.5 font-semibold text-[var(--sadeem-danger)] hover:bg-[var(--sadeem-danger)]/10"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Trash2 className="h-3.5 w-3.5" />
                       <span>{t(lang, 'gizmoDelete')}</span>
                     </button>
                   </div>
                 </div>
+              ) : selectedLight ? (
+                /* CASE 2: CUSTOM LIGHT INSPECTOR (Feature 19) */
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
+                      {lang === 'ar' ? 'اسم وحدة الإضاءة' : 'Fixture Name'}
+                    </span>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={selectedLight.name}
+                      onChange={(e) => props.onUpdateCustomLight(selectedLight.id, { name: e.target.value })}
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <label key={axis} className="space-y-0.5">
+                        <span className="text-[10px] text-[var(--sadeem-muted)]">{axis}</span>
+                        <input
+                          type="number"
+                          step={0.2}
+                          value={selectedLight.position[idx]}
+                          onChange={(e) => {
+                            const next = [...selectedLight.position] as [number, number, number];
+                            next[idx] = parseFloat(e.target.value) || 0;
+                            props.onUpdateCustomLight(selectedLight.id, { position: next });
+                          }}
+                          className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px]"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="space-y-2.5" dir="ltr">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-[var(--sadeem-muted)]">
+                        Color ({selectedLight.useHexTint ? selectedLight.hexTint : `${selectedLight.colorTempK}K`})
+                      </span>
+                      <span
+                        className="h-4 w-8 rounded border border-white/20"
+                        style={{
+                          backgroundColor: selectedLight.useHexTint
+                            ? selectedLight.hexTint
+                            : kelvinToHex(selectedLight.colorTempK),
+                        }}
+                      />
+                    </div>
+                    <SliderRow
+                      label="Kelvin Temp"
+                      value={selectedLight.colorTempK}
+                      min={2200}
+                      max={6500}
+                      step={100}
+                      display={(v) => `${v}K`}
+                      onChange={(v) => props.onUpdateCustomLight(selectedLight.id, { colorTempK: v, useHexTint: false })}
+                    />
+                    <div className="flex items-center justify-between">
+                      <label className="flex items-center gap-1.5 text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={selectedLight.useHexTint}
+                          onChange={(e) => props.onUpdateCustomLight(selectedLight.id, { useHexTint: e.target.checked })}
+                        />
+                        <span>Custom Hex Tint</span>
+                      </label>
+                      <input
+                        type="color"
+                        value={selectedLight.hexTint}
+                        onChange={(e) =>
+                          props.onUpdateCustomLight(selectedLight.id, { hexTint: e.target.value, useHexTint: true })
+                        }
+                        className="h-6 w-8 cursor-pointer rounded border border-[var(--sadeem-border)] bg-transparent"
+                      />
+                    </div>
+                    <SliderRow
+                      label="Intensity"
+                      value={selectedLight.intensity}
+                      min={0.2}
+                      max={5}
+                      step={0.1}
+                      display={(v) => v.toFixed(1)}
+                      onChange={(v) => props.onUpdateCustomLight(selectedLight.id, { intensity: v })}
+                    />
+                    <SliderRow
+                      label="Range (m)"
+                      value={selectedLight.rangeM}
+                      min={2}
+                      max={20}
+                      step={0.5}
+                      display={(v) => `${v.toFixed(1)}m`}
+                      onChange={(v) => props.onUpdateCustomLight(selectedLight.id, { rangeM: v })}
+                    />
+                    {selectedLight.kind === 'spot' && (
+                      <SliderRow
+                        label="Cone Angle"
+                        value={selectedLight.coneAngleDeg}
+                        min={15}
+                        max={75}
+                        step={5}
+                        display={(v) => `${v}°`}
+                        onChange={(v) => props.onUpdateCustomLight(selectedLight.id, { coneAngleDeg: v })}
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-2 text-[11px]">
+                    <label className="flex items-center justify-between">
+                      <span>{lang === 'ar' ? 'تبديل تلقائي نهار/ليل' : 'Auto Day/Night Switch'}</span>
+                      <input
+                        type="checkbox"
+                        checked={selectedLight.autoDayNight}
+                        onChange={(e) => props.onUpdateCustomLight(selectedLight.id, { autoDayNight: e.target.checked })}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between">
+                      <span>{lang === 'ar' ? 'ظلال ناعمة (تأثير VRAM)' : 'Soft Shadows (VRAM cost)'}</span>
+                      <input
+                        type="checkbox"
+                        checked={selectedLight.castShadow}
+                        onChange={(e) => props.onUpdateCustomLight(selectedLight.id, { castShadow: e.target.checked })}
+                      />
+                    </label>
+                    {selectedLight.castShadow && (
+                      <p className="rounded bg-amber-500/10 p-2 text-[10px] text-amber-300">
+                        {lang === 'ar'
+                          ? 'تحذير 4GB VRAM: إبقاء الظلال على أقل من 3 مصابيح يحافظ على سلاسة Quadro M2200.'
+                          : '4GB VRAM Tip: Keep shadow-casting lights ≤ 3 for smooth Quadro M2200 FPS.'}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => props.onDeleteCustomLight(selectedLight.id)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-danger)]/50 py-1.5 font-semibold text-[var(--sadeem-danger)] hover:bg-[var(--sadeem-danger)]/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{lang === 'ar' ? 'حذف الإضاءة' : 'Delete Light'}</span>
+                  </button>
+                </div>
+              ) : selectedAudio ? (
+                /* CASE 3: SPATIAL AUDIO INSPECTOR (Feature 23) */
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
+                      {lang === 'ar' ? 'مصدر الصوت المكاني' : 'Audio Anchor Name'}
+                    </span>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={selectedAudio.name}
+                      onChange={(e) => props.onUpdateAudioEmitter(selectedAudio.id, { name: e.target.value })}
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-2" dir="ltr">
+                    <SliderRow
+                      label="Volume"
+                      value={selectedAudio.volumePct}
+                      min={0}
+                      max={100}
+                      step={5}
+                      display={(v) => `${v}%`}
+                      onChange={(v) => props.onUpdateAudioEmitter(selectedAudio.id, { volumePct: v })}
+                    />
+                    <SliderRow
+                      label="Max Distance"
+                      value={selectedAudio.maxDistanceM}
+                      min={4}
+                      max={40}
+                      step={1}
+                      display={(v) => `${v}m`}
+                      onChange={(v) => props.onUpdateAudioEmitter(selectedAudio.id, { maxDistanceM: v })}
+                    />
+                  </div>
+                  <label className="flex items-center justify-between text-[11px]">
+                    <span>{lang === 'ar' ? 'كتم تردد داخلي (Low-Pass)' : 'Indoor Low-Pass Muffling'}</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedAudio.indoorLowPassMuffling}
+                      onChange={(e) =>
+                        props.onUpdateAudioEmitter(selectedAudio.id, { indoorLowPassMuffling: e.target.checked })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAudioPreview(selectedAudio)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#4EB6F2] py-2 font-bold text-[#071A26] hover:bg-[#64C2F6]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>
+                      {previewingAudioId === selectedAudio.id
+                        ? lang === 'ar'
+                          ? 'إيقاف المعاينة الصوتية'
+                          : 'Stop Sound Preview'
+                        : lang === 'ar'
+                          ? 'معاينة الصوت (Web Audio API)'
+                          : 'Preview Sound (Web Audio)'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      spatialAudioEngine.stop();
+                      setPreviewingAudioId(null);
+                      props.onDeleteAudioEmitter(selectedAudio.id);
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-danger)]/50 py-1.5 font-semibold text-[var(--sadeem-danger)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{lang === 'ar' ? 'حذف مصدر الصوت' : 'Delete Audio Anchor'}</span>
+                  </button>
+                </div>
+              ) : selectedHotspot ? (
+                /* CASE 4: ARCHITECTURAL HOTSPOT INSPECTOR (Feature 24) */
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-[var(--sadeem-muted)]">{lang === 'ar' ? 'العنوان (عربي)' : 'Arabic Title'}</span>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={selectedHotspot.titleAr}
+                      onChange={(e) => props.onUpdateHotspot(selectedHotspot.id, { titleAr: e.target.value })}
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-[var(--sadeem-muted)]">{lang === 'ar' ? 'العنوان (إنجليزي)' : 'English Title'}</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      autoComplete="off"
+                      value={selectedHotspot.titleEn}
+                      onChange={(e) => props.onUpdateHotspot(selectedHotspot.id, { titleEn: e.target.value })}
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1" dir="ltr">
+                    <span className="text-[11px] text-[var(--sadeem-muted)]">Area (m²)</span>
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={selectedHotspot.areaM2}
+                      onChange={(e) =>
+                        props.onUpdateHotspot(selectedHotspot.id, { areaM2: parseFloat(e.target.value) || 0 })
+                      }
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-[var(--sadeem-muted)]">{lang === 'ar' ? 'ملاحظة التصميم' : 'Design Note'}</span>
+                    <textarea
+                      rows={3}
+                      value={lang === 'ar' ? selectedHotspot.noteAr : selectedHotspot.noteEn}
+                      onChange={(e) =>
+                        props.onUpdateHotspot(
+                          selectedHotspot.id,
+                          lang === 'ar' ? { noteAr: e.target.value } : { noteEn: e.target.value },
+                        )
+                      }
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => props.onDeleteHotspot(selectedHotspot.id)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-danger)]/50 py-1.5 font-semibold text-[var(--sadeem-danger)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{lang === 'ar' ? 'حذف نقطة المعلومات' : 'Delete Hotspot'}</span>
+                  </button>
+                </div>
               ) : props.selectedTarget.kind === 'surface' || studioMode === 'paint' ? (
-                /* CASE 2: SURFACE / PAINT FACE PBR INSPECTOR */
+                /* CASE 5: SURFACE / PAINT FACE + REVIT METADATA (Feature 8) + DOOR RIG (Feature 11) */
                 <div className="space-y-3.5">
-                  {/* Revit Material Slot + Target Node */}
                   <div className="rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5 space-y-1">
-                    <div className="text-[10px] text-[var(--sadeem-muted)]">
-                      {t(lang, 'revitSlotLabel')}
+                    <div className="flex items-center justify-between text-[10px] text-[var(--sadeem-muted)]">
+                      <span>{t(lang, 'revitSlotLabel')}</span>
+                      {selectedSurfaceNode?.revitCategory && (
+                        <span className="rounded bg-[#4EB6F2]/15 px-1.5 py-0.5 font-mono-tabular font-bold text-[#4EB6F2]">
+                          {selectedSurfaceNode.revitCategory}
+                        </span>
+                      )}
                     </div>
                     <div dir="ltr" className="truncate font-mono-tabular text-xs font-bold text-[var(--sadeem-accent-text)]">
                       {props.selectedTarget.materialSlot ?? 'Revit_Plaster_Ivory'}
                     </div>
                     {selectedSurfaceNode && (
-                      <div className="truncate text-[11px] text-[var(--sadeem-muted)]">
-                        {lang === 'ar' ? selectedSurfaceNode.labelAr : selectedSurfaceNode.labelEn}
-                        {props.selectedTarget.faceIds && (
-                          <span dir="ltr" className="ms-1 font-mono-tabular">
-                            · Face #{props.selectedTarget.faceIds.join(',')}
-                          </span>
+                      <>
+                        <div className="truncate text-[11px] text-[var(--sadeem-muted)]">
+                          {lang === 'ar' ? selectedSurfaceNode.labelAr : selectedSurfaceNode.labelEn}
+                        </div>
+                        {/* Feature 8: Deep Revit/Blender AABB & Metadata */}
+                        {selectedSurfaceNode.dimensionsM && (
+                          <div dir="ltr" className="pt-1 font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
+                            AABB: {selectedSurfaceNode.dimensionsM.join(' × ')} m ·{' '}
+                            {selectedSurfaceNode.triangles.toLocaleString()} tris
+                          </div>
                         )}
-                      </div>
+                      </>
                     )}
                   </div>
+
+                  {/* Feature 11: Auto Door Rig Inspector Card */}
+                  {selectedSurfaceNode?.doorRig && (
+                    <div className="rounded-lg border border-[#35A0E0]/45 bg-[#4EB6F2]/8 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-[11px] font-bold text-[var(--sadeem-accent-text)]">
+                          <DoorOpen className="h-3.5 w-3.5" />
+                          <span>{lang === 'ar' ? 'إعداد حركة الباب (Door Rig)' : 'Auto Door Rig'}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={props.onToggleDoor}
+                          className="rounded bg-[#4EB6F2] px-2 py-0.5 text-[10px] font-bold text-[#071A26]"
+                        >
+                          {props.doorOpen ? (lang === 'ar' ? 'إغلاق' : 'Close') : lang === 'ar' ? 'اختبار الفتح' : 'Test Open'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 text-[10px]" dir="ltr">
+                        <select
+                          value={selectedSurfaceNode.doorRig.doorType}
+                          onChange={(e) =>
+                            props.onUpdateDoorRig(selectedSurfaceNode.id, {
+                              doorType: e.target.value as DoorRigConfig['doorType'],
+                            })
+                          }
+                          className="rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-1.5 py-1"
+                        >
+                          <option value="sliding">Sliding Pocket</option>
+                          <option value="hinged">Hinged Leaf</option>
+                        </select>
+                        <select
+                          value={selectedSurfaceNode.doorRig.collisionPreset}
+                          onChange={(e) =>
+                            props.onUpdateDoorRig(selectedSurfaceNode.id, {
+                              collisionPreset: e.target.value as DoorRigConfig['collisionPreset'],
+                            })
+                          }
+                          className="rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-1.5 py-1"
+                        >
+                          <option value="trimesh">Collision: Trimesh</option>
+                          <option value="box">Collision: Box</option>
+                        </select>
+                      </div>
+                      <div className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" dir="ltr">
+                        Axis: {selectedSurfaceNode.doorRig.slideAxis.toUpperCase()} · Travel:{' '}
+                        {selectedSurfaceNode.doorRig.openingMin}m → {selectedSurfaceNode.doorRig.openingMax}m
+                      </div>
+                    </div>
+                  )}
 
                   {/* Paint Scope Selector */}
                   <div className="space-y-1.5">
@@ -1269,7 +1910,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     </div>
                   </div>
 
-                  {/* Albedo Tint & PBR Sliders (Physically LTR) */}
                   <div className="space-y-2.5" dir="ltr">
                     <div className="flex items-center justify-between gap-2">
                       <label htmlFor="insp-tint" className="text-[11px] text-[var(--sadeem-muted)]">
@@ -1298,7 +1938,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       display={(v) => `${(inspectedMaterial.roughness * v).toFixed(2)}`}
                       onChange={(v) => mutateInspectedSurface({ roughnessMult: v })}
                     />
-
                     <SliderRow
                       label={t(lang, 'metallicLabel')}
                       value={selectedSurfaceOverride?.metallicMult ?? 1.0}
@@ -1308,7 +1947,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       display={(v) => `${Math.min(1, inspectedMaterial.metalness * v).toFixed(2)}`}
                       onChange={(v) => mutateInspectedSurface({ metallicMult: v })}
                     />
-
                     <SliderRow
                       label={t(lang, 'normalStrengthLabel')}
                       value={selectedSurfaceOverride?.normalStrength ?? inspectedMaterial.normalStrength}
@@ -1319,99 +1957,15 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       onChange={(v) => mutateInspectedSurface({ normalStrength: v })}
                     />
 
-                    {/* Emission */}
-                    <div className="space-y-1.5 border-t border-[var(--sadeem-border)] pt-2">
-                      <label className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--sadeem-muted)]">{t(lang, 'emissionLabel')}</span>
-                        <input
-                          type="checkbox"
-                          checked={selectedSurfaceOverride?.emissionEnabled ?? false}
-                          onChange={(e) =>
-                            mutateInspectedSurface({
-                              emissionEnabled: e.target.checked,
-                              emissionEnergy: e.target.checked ? 1.8 : 0,
-                            })
-                          }
-                        />
-                      </label>
-                      {selectedSurfaceOverride?.emissionEnabled && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] text-[var(--sadeem-muted)]">Color</span>
-                            <input
-                              type="color"
-                              value={selectedSurfaceOverride.emissionColor}
-                              onChange={(e) =>
-                                mutateInspectedSurface({ emissionColor: e.target.value })
-                              }
-                              className="h-5 w-7 cursor-pointer rounded border border-[var(--sadeem-border)] bg-transparent"
-                            />
-                          </div>
-                          <SliderRow
-                            label={t(lang, 'emissionEnergyLabel')}
-                            value={selectedSurfaceOverride.emissionEnergy}
-                            min={0.1}
-                            max={5.0}
-                            step={0.1}
-                            display={(v) => v.toFixed(1)}
-                            onChange={(v) => mutateInspectedSurface({ emissionEnergy: v })}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* World Triplanar UV + Scale / Rotation / Offset */}
                     <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-2">
                       <label className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-[var(--sadeem-text)]">
-                          {t(lang, 'triplanarLabel')}
-                        </span>
+                        <span className="font-semibold text-[var(--sadeem-text)]">{t(lang, 'triplanarLabel')}</span>
                         <input
                           type="checkbox"
                           checked={selectedSurfaceOverride?.triplanar ?? Boolean(inspectedMaterial.triplanarDefault)}
                           onChange={(e) => mutateInspectedSurface({ triplanar: e.target.checked })}
                         />
                       </label>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="space-y-0.5">
-                          <span className="text-[10px] text-[var(--sadeem-muted)]">UV Scale X</span>
-                          <input
-                            type="number"
-                            step={0.2}
-                            min={0.2}
-                            max={12}
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={selectedSurfaceOverride?.uvScale[0] ?? inspectedMaterial.defaultUvScale[0]}
-                            onChange={(e) => {
-                              const vx = Math.max(0.2, parseFloat(e.target.value) || 1);
-                              const vy = selectedSurfaceOverride?.uvScale[1] ?? inspectedMaterial.defaultUvScale[1];
-                              mutateInspectedSurface({ uvScale: [vx, vy] });
-                            }}
-                            className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-[10px] text-[var(--sadeem-muted)]">UV Scale Y</span>
-                          <input
-                            type="number"
-                            step={0.2}
-                            min={0.2}
-                            max={12}
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={selectedSurfaceOverride?.uvScale[1] ?? inspectedMaterial.defaultUvScale[1]}
-                            onChange={(e) => {
-                              const vx = selectedSurfaceOverride?.uvScale[0] ?? inspectedMaterial.defaultUvScale[0];
-                              const vy = Math.max(0.2, parseFloat(e.target.value) || 1);
-                              mutateInspectedSurface({ uvScale: [vx, vy] });
-                            }}
-                            className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1 font-mono-tabular text-[11px]"
-                          />
-                        </label>
-                      </div>
-
                       <SliderRow
                         label={t(lang, 'uvRotationLabel')}
                         value={selectedSurfaceOverride?.uvRotationDeg ?? 0}
@@ -1424,7 +1978,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     </div>
                   </div>
 
-                  {/* Surface Actions: Eyedropper, Replace Matching, Reset to Source */}
                   <div className="grid grid-cols-1 gap-1.5 border-t border-[var(--sadeem-border)] pt-3">
                     <button
                       type="button"
@@ -1435,10 +1988,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                           : 'border-[var(--sadeem-border)] hover:bg-[var(--sadeem-elevated)]'
                       }`}
                     >
-                      <Pipette className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Pipette className="h-3.5 w-3.5" />
                       <span>{t(lang, 'eyedropper')}</span>
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
@@ -1450,32 +2002,40 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     >
                       {t(lang, 'btnReplaceMatching')}
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
-                        if (props.selectedTarget.nodeId) {
-                          props.onResetSurfaceToSource(props.selectedTarget.nodeId);
-                        }
+                        if (props.selectedTarget.nodeId) props.onResetSurfaceToSource(props.selectedTarget.nodeId);
                       }}
-                      className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] py-1.5 text-xs font-medium text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+                      className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--sadeem-border)] py-1.5 text-xs font-medium text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)]"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <RotateCcw className="h-3.5 w-3.5" />
                       <span>{t(lang, 'btnResetSource')}</span>
                     </button>
                   </div>
                 </div>
               ) : (
-                /* CASE 3: ENVIRONMENT / SUN STUDY / COLOR GRADING / VARIANTS / TOUR */
+                /* CASE 6: ENVIRONMENT + 4 MOODS + REAL SUN PATH STUDY (Feature 22) + WEATHER (Feature 21) */
                 <div className="space-y-4">
-                  {/* Lighting Preset */}
+                  {/* Feature 18: 4 Lighting Moods + Save Custom Mood */}
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-[var(--sadeem-muted)]">
-                      {t(lang, 'sunStudyTitle')}
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-[var(--sadeem-muted)]">
+                        {lang === 'ar' ? 'أمزجة الإضاءة (4 + مخصصة)' : 'Lighting Moods (4 + Custom)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={props.onSaveCustomMood}
+                        className="flex items-center gap-1 text-[10px] font-semibold text-[var(--sadeem-accent-text)] hover:underline"
+                      >
+                        <BookmarkPlus className="h-3 w-3" />
+                        <span>{lang === 'ar' ? 'حفظ مزاج' : 'Save Mood'}</span>
+                      </button>
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-2 gap-1">
                       {(
                         [
+                          { id: 'morning', label: lang === 'ar' ? 'صباح' : 'Morning' },
                           { id: 'day', label: t(lang, 'lightDay') },
                           { id: 'evening', label: t(lang, 'lightEvening') },
                           { id: 'night', label: t(lang, 'lightNight') },
@@ -1495,45 +2055,194 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                         </button>
                       ))}
                     </div>
+                    {props.customMoods.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {props.customMoods.map((cm) => (
+                          <button
+                            key={cm.id}
+                            type="button"
+                            onClick={() => props.onApplyCustomMood(cm)}
+                            className="rounded border border-[#4EB6F2]/40 bg-[#4EB6F2]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--sadeem-accent-text)]"
+                          >
+                            {lang === 'ar' ? cm.nameAr : cm.nameEn}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Sun Time & Azimuth */}
-                  <div className="space-y-2.5" dir="ltr">
-                    <SliderRow
-                      label={t(lang, 'timeOfDayLabel')}
-                      value={props.environment.timeOfDayHours}
-                      min={6}
-                      max={22}
-                      step={0.25}
-                      display={(v) => {
-                        const hh = Math.floor(v);
-                        const mm = Math.round((v - hh) * 60);
-                        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-                      }}
-                      onChange={(v) => {
-                        const elev = Math.max(6, Math.sin(((v - 6) / 14) * Math.PI) * 68);
-                        props.onUpdateEnvironment({ timeOfDayHours: v, sunElevationDeg: elev });
-                      }}
-                    />
+                  {/* Feature 22: Real Sun Path Study + Live SVG Solar Compass */}
+                  <div className="space-y-2.5 rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 text-[11px] font-bold">
+                        <Compass className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" />
+                        <span>{lang === 'ar' ? 'دراسة مسار الشمس الحقيقي' : 'Real Sun Path Study'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSunPath({ playingDayAnim: !props.environment.sunPath.playingDayAnim })
+                        }
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          props.environment.sunPath.playingDayAnim
+                            ? 'bg-[#4EB6F2] text-[#071A26]'
+                            : 'border border-[var(--sadeem-border)] text-[var(--sadeem-accent-text)]'
+                        }`}
+                      >
+                        {props.environment.sunPath.playingDayAnim
+                          ? lang === 'ar'
+                            ? 'إيقاف'
+                            : 'Stop'
+                          : lang === 'ar'
+                            ? 'تحريك اليوم'
+                            : 'Play Day'}
+                      </button>
+                    </div>
 
-                    <SliderRow
-                      label={t(lang, 'sunAzimuthLabel')}
-                      value={props.environment.sunAzimuthDeg}
-                      min={0}
-                      max={360}
-                      step={5}
-                      display={(v) => `${Math.round(v)}°`}
-                      onChange={(v) => props.onUpdateEnvironment({ sunAzimuthDeg: v })}
-                    />
-                  </div>
-
-                  {/* HDRI Sky Slot */}
-                  <div className="space-y-1">
-                    <label htmlFor="insp-hdri" className="text-[11px] font-semibold text-[var(--sadeem-muted)]">
-                      {t(lang, 'hdriSlotLabel')}
-                    </label>
                     <select
-                      id="insp-hdri"
+                      value={props.environment.sunPath.city}
+                      onChange={(e) => {
+                        const preset = SOLAR_CITY_PRESETS.find((c) => c.id === e.target.value);
+                        if (preset) updateSunPath({ city: preset.id, lat: preset.lat, lon: preset.lon });
+                      }}
+                      className="w-full rounded border border-[var(--sadeem-border)] bg-[var(--sadeem-panel)] px-2 py-1 text-[11px]"
+                    >
+                      {SOLAR_CITY_PRESETS.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {lang === 'ar' ? c.nameAr : c.nameEn} ({c.lat.toFixed(1)}°N)
+                        </option>
+                      ))}
+                    </select>
+
+                    {/* Live SVG Solar Compass & Arc */}
+                    <div className="flex items-center gap-3" dir="ltr">
+                      <svg viewBox="0 0 80 80" className="h-16 w-16 shrink-0">
+                        <circle cx="40" cy="40" r="34" fill="#0F1419" stroke="#27323F" strokeWidth="1.2" />
+                        <path d="M 10 46 Q 40 8 70 46" fill="none" stroke="#4EB6F2" strokeDasharray="3 2" strokeWidth="1" opacity="0.7" />
+                        <text x="40" y="13" textAnchor="middle" fill="#93A2B2" fontSize="7" fontWeight="700">N</text>
+                        {(() => {
+                          const rad = ((solarComputed.azimuthDeg - 90) * Math.PI) / 180;
+                          const dist = Math.max(6, (1 - Math.max(0, solarComputed.elevationDeg) / 90) * 30);
+                          const sx = 40 + Math.cos(rad) * dist;
+                          const sy = 40 + Math.sin(rad) * dist;
+                          return (
+                            <>
+                              <line x1="40" y1="40" x2={sx} y2={sy} stroke="#FFD27F" strokeWidth="1.2" />
+                              <circle cx={sx} cy={sy} r="4.5" fill="#FFD27F" />
+                            </>
+                          );
+                        })()}
+                      </svg>
+                      <div className="font-mono-tabular text-[10px] space-y-0.5 text-[var(--sadeem-muted)]">
+                        <div>Azimuth: <span className="text-[var(--sadeem-text)] font-bold">{solarComputed.azimuthDeg}°</span></div>
+                        <div>Elevation: <span className="text-[var(--sadeem-text)] font-bold">{solarComputed.elevationDeg}°</span></div>
+                        <div>Lat: {props.environment.sunPath.lat.toFixed(1)}° · Month {props.environment.sunPath.month}</div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2" dir="ltr">
+                      <SliderRow
+                        label={lang === 'ar' ? 'الساعة' : 'Hour'}
+                        value={props.environment.sunPath.hour}
+                        min={5}
+                        max={21}
+                        step={0.25}
+                        display={(v) => `${String(Math.floor(v)).padStart(2, '0')}:${String(Math.round((v % 1) * 60)).padStart(2, '0')}`}
+                        onChange={(v) => updateSunPath({ hour: v })}
+                      />
+                      <SliderRow
+                        label={lang === 'ar' ? 'الشهر' : 'Month'}
+                        value={props.environment.sunPath.month}
+                        min={1}
+                        max={12}
+                        step={1}
+                        display={(v) => `M${v}`}
+                        onChange={(v) => updateSunPath({ month: v })}
+                      />
+                      <SliderRow
+                        label={lang === 'ar' ? 'زاوية الشمال' : 'North Azimuth'}
+                        value={props.environment.sunPath.northDeg}
+                        min={0}
+                        max={355}
+                        step={5}
+                        display={(v) => `${v}°`}
+                        onChange={(v) => updateSunPath({ northDeg: v })}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Feature 21: Lightweight Weather Controls */}
+                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--sadeem-muted)]">
+                      <CloudRain className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" />
+                      <span>{lang === 'ar' ? 'الطقس والرياح الخفيفة' : 'Lightweight Weather'}</span>
+                    </div>
+                    <div className="space-y-2" dir="ltr">
+                      <SliderRow
+                        label={lang === 'ar' ? 'الغيوم' : 'Clouds'}
+                        value={props.environment.weather.clouds}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        display={(v) => `${Math.round(v * 100)}%`}
+                        onChange={(v) =>
+                          props.onUpdateEnvironment({ weather: { ...props.environment.weather, clouds: v } })
+                        }
+                      />
+                      <SliderRow
+                        label={lang === 'ar' ? 'كثافة الضباب' : 'Fog Density'}
+                        value={props.environment.weather.fog}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        display={(v) => `${Math.round(v * 100)}%`}
+                        onChange={(v) =>
+                          props.onUpdateEnvironment({ weather: { ...props.environment.weather, fog: v } })
+                        }
+                      />
+                      <SliderRow
+                        label={lang === 'ar' ? 'رياح الأشجار' : 'Foliage Wind'}
+                        value={props.environment.weather.windStrength}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        display={(v) => `${Math.round(v * 100)}%`}
+                        onChange={(v) =>
+                          props.onUpdateEnvironment({ weather: { ...props.environment.weather, windStrength: v } })
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5 text-[11px]">
+                      <label className="flex items-center justify-between">
+                        <span>{lang === 'ar' ? 'مطر خفيف (Light Rain)' : 'Light Rain Streaks'}</span>
+                        <input
+                          type="checkbox"
+                          checked={props.environment.weather.rain}
+                          onChange={(e) =>
+                            props.onUpdateEnvironment({
+                              weather: { ...props.environment.weather, rain: e.target.checked },
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="flex items-center justify-between">
+                        <span>{lang === 'ar' ? 'لمعة الأرضية المبللة' : 'Wet Ground Sheen'}</span>
+                        <input
+                          type="checkbox"
+                          checked={props.environment.weather.wetGroundSheen}
+                          onChange={(e) =>
+                            props.onUpdateEnvironment({
+                              weather: { ...props.environment.weather, wetGroundSheen: e.target.checked },
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* HDRI & Color Grading */}
+                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3" dir="ltr">
+                    <select
                       value={props.environment.hdriId}
                       onChange={(e) => props.onUpdateEnvironment({ hdriId: e.target.value })}
                       className="w-full rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-2 py-1.5 text-[11px]"
@@ -1544,32 +2253,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                         </option>
                       ))}
                     </select>
-                  </div>
-
-                  {/* Color Grading */}
-                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3" dir="ltr">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-[var(--sadeem-muted)]">
-                        {t(lang, 'colorGradingTitle')}
-                      </span>
-                      <div className="flex gap-1">
-                        {(['AgX', 'ACES'] as const).map((tm) => (
-                          <button
-                            key={tm}
-                            type="button"
-                            onClick={() => props.onUpdateEnvironment({ tonemap: tm })}
-                            className={`rounded px-2 py-0.5 font-mono-tabular text-[10px] font-bold ${
-                              props.environment.tonemap === tm
-                                ? 'bg-[#4EB6F2] text-[#071A26]'
-                                : 'bg-[var(--sadeem-base)] text-[var(--sadeem-muted)]'
-                            }`}
-                          >
-                            {tm}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
                     <SliderRow
                       label={t(lang, 'exposureLabel')}
                       value={props.environment.exposure}
@@ -1579,112 +2262,25 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       display={(v) => v.toFixed(2)}
                       onChange={(v) => props.onUpdateEnvironment({ exposure: v })}
                     />
-                    <SliderRow
-                      label={t(lang, 'contrastLabel')}
-                      value={props.environment.contrast}
-                      min={0.7}
-                      max={1.4}
-                      step={0.05}
-                      display={(v) => v.toFixed(2)}
-                      onChange={(v) => props.onUpdateEnvironment({ contrast: v })}
-                    />
-                    <SliderRow
-                      label={t(lang, 'saturationLabel')}
-                      value={props.environment.saturation}
-                      min={0.6}
-                      max={1.4}
-                      step={0.05}
-                      display={(v) => v.toFixed(2)}
-                      onChange={(v) => props.onUpdateEnvironment({ saturation: v })}
-                    />
-                  </div>
-
-                  {/* Viewport Effects Toggles */}
-                  <div className="space-y-1.5 border-t border-[var(--sadeem-border)] pt-3 text-[11px]">
-                    <div className="font-bold text-[var(--sadeem-muted)]">
-                      {t(lang, 'renderEffectsTitle')}
-                    </div>
-                    <label className="flex items-center justify-between">
-                      <span>SSAO</span>
-                      <input
-                        type="checkbox"
-                        checked={props.environment.ssao}
-                        onChange={(e) => props.onUpdateEnvironment({ ssao: e.target.checked })}
-                      />
-                    </label>
-                    <label className="flex items-center justify-between">
-                      <span>Glow</span>
-                      <input
-                        type="checkbox"
-                        checked={props.environment.glow}
-                        onChange={(e) => props.onUpdateEnvironment({ glow: e.target.checked })}
-                      />
-                    </label>
-                    <label className="flex items-center justify-between">
-                      <span>{t(lang, 'poolRipplesLabel')}</span>
-                      <input
-                        type="checkbox"
-                        checked={props.environment.poolWaterRipples}
-                        onChange={(e) =>
-                          props.onUpdateEnvironment({ poolWaterRipples: e.target.checked })
-                        }
-                      />
-                    </label>
                   </div>
 
                   {/* Design Variants */}
                   <div className="space-y-1.5 border-t border-[var(--sadeem-border)] pt-3">
-                    <div className="text-[11px] font-bold text-[var(--sadeem-muted)]">
-                      {t(lang, 'designVariantsTitle')}
-                    </div>
-                    <div className="space-y-1">
-                      {props.designVariants.map((v) => (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() => props.onSelectVariant(v.id)}
-                          className={`w-full rounded-lg border px-2.5 py-2 text-start ${
-                            props.activeVariantId === v.id
-                              ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
-                              : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)] hover:bg-[var(--sadeem-elevated)]'
-                          }`}
-                        >
-                          <div className="text-[11px] font-bold">
-                            {lang === 'ar' ? v.nameAr : v.nameEn}
-                          </div>
-                          <div
-                            className={`text-[10px] ${
-                              props.activeVariantId === v.id
-                                ? 'text-[#071A26]/80'
-                                : 'text-[var(--sadeem-muted)]'
-                            }`}
-                          >
-                            {lang === 'ar' ? v.descriptionAr : v.descriptionEn}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Path3D Drone Tour */}
-                  <div className="space-y-2 border-t border-[var(--sadeem-border)] pt-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-[var(--sadeem-muted)]">
-                        {t(lang, 'droneTourTitle')}
-                      </span>
+                    <div className="text-[11px] font-bold text-[var(--sadeem-muted)]">{t(lang, 'designVariantsTitle')}</div>
+                    {props.designVariants.map((v) => (
                       <button
+                        key={v.id}
                         type="button"
-                        onClick={props.onToggleTour}
-                        className="flex items-center gap-1 rounded-md bg-[#4EB6F2] px-2.5 py-1 text-[11px] font-bold text-[#071A26] hover:bg-[#64C2F6]"
+                        onClick={() => props.onSelectVariant(v.id)}
+                        className={`w-full rounded-lg border px-2.5 py-1.5 text-start ${
+                          props.activeVariantId === v.id
+                            ? 'border-[#35A0E0] bg-[#4EB6F2] text-[#071A26]'
+                            : 'border-[var(--sadeem-border)] bg-[var(--sadeem-base)] hover:bg-[var(--sadeem-elevated)]'
+                        }`}
                       >
-                        {props.tourPlaying ? (
-                          <Square className="h-3 w-3" aria-hidden="true" />
-                        ) : (
-                          <Play className="h-3 w-3" aria-hidden="true" />
-                        )}
-                        <span>{props.tourPlaying ? t(lang, 'stopTour') : t(lang, 'playTour')}</span>
+                        <div className="text-[11px] font-bold">{lang === 'ar' ? v.nameAr : v.nameEn}</div>
                       </button>
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1694,11 +2290,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
       </div>
 
       {/* ===================================================================== */}
-      {/* BOTTOM COLLAPSIBLE ASSET DOCK (z-40, Tab toggles Zen mode)            */}
+      {/* BOTTOM COLLAPSIBLE ASSET DOCK (z-40)                                   */}
       {/* ===================================================================== */}
-      {!cleanCapture && studioMode !== 'walk' && (
+      {!hideChrome && studioMode !== 'walk' && (
         <div className="relative z-40 shrink-0 border-t border-[var(--sadeem-border)] bg-[var(--sadeem-panel)]">
-          {/* Dock Tab Strip + Zen Collapse Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--sadeem-border)] px-3 py-1.5 text-xs">
             <div className="flex items-center gap-1" role="tablist">
               {(
@@ -1731,11 +2326,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
             <div className="flex items-center gap-2">
               {!hideDock && dockTab === 'materials' && (
                 <>
-                  <div className="relative hidden sm:block w-48">
-                    <Search
-                      className="pointer-events-none absolute start-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--sadeem-muted)]"
-                      aria-hidden="true"
-                    />
+                  <div className="relative hidden sm:block w-44">
+                    <Search className="pointer-events-none absolute start-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--sadeem-muted)]" />
                     <input
                       type="text"
                       autoComplete="off"
@@ -1746,13 +2338,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                       className="w-full rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] py-1 ps-7 pe-2 text-[11px]"
                     />
                   </div>
+                  {/* Feature 30: AI Material Assistant (BYOK) + Offline Auto-Map */}
                   <button
                     type="button"
                     onClick={props.onOpenAutoMapModal}
-                    className="hidden md:flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--sadeem-border)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--sadeem-elevated)]"
+                    className="hidden md:flex items-center gap-1 whitespace-nowrap rounded-md border border-[#35A0E0]/50 bg-[#4EB6F2]/12 px-2 py-1 text-[11px] font-semibold text-[var(--sadeem-accent-text)] hover:bg-[#4EB6F2]/20"
                   >
-                    <Wand2 className="h-3 w-3 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
-                    <span>{t(lang, 'autoMapRevit')}</span>
+                    <Sparkles className="h-3 w-3" />
+                    <span>{lang === 'ar' ? 'مساعد الخامات الذكي' : 'AI Auto-Map'}</span>
                   </button>
                   <button
                     type="button"
@@ -1764,40 +2357,65 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </>
               )}
 
+              {/* Feature 19/23/24: Furnish Sub-Tabs (Furniture | Lights | Audio | Hotspots) */}
+              {!hideDock && dockTab === 'furniture' && (
+                <div className="flex items-center gap-1 rounded-md border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-0.5 text-[11px]">
+                  {(
+                    [
+                      { id: 'furniture', icon: Armchair, ar: 'الأثاث', en: 'Furniture' },
+                      { id: 'lights', icon: Lightbulb, ar: 'الإضاءة', en: 'Lights' },
+                      { id: 'audio', icon: Volume2, ar: 'الصوت المكاني', en: 'Audio' },
+                      { id: 'hotspots', icon: MapPin, ar: 'نقاط المعلومات', en: 'Hotspots' },
+                    ] as Array<{
+                      id: FurnishSubTab;
+                      icon: React.ComponentType<{ className?: string }>;
+                      ar: string;
+                      en: string;
+                    }>
+                  ).map((st) => {
+                    const Icon = st.icon;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setFurnishSubTab(st.id)}
+                        className={`flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                          furnishSubTab === st.id
+                            ? 'bg-[#4EB6F2] text-[#071A26]'
+                            : 'text-[var(--sadeem-muted)] hover:text-[var(--sadeem-text)]'
+                        }`}
+                      >
+                        <Icon className="h-3 w-3" />
+                        <span>{lang === 'ar' ? st.ar : st.en}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={props.onToggleZenMode}
                 aria-label={t(lang, 'viewToggleDock')}
-                title={t(lang, 'viewToggleDock')}
-                className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)] hover:text-[var(--sadeem-text)]"
+                className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--sadeem-muted)] hover:bg-[var(--sadeem-elevated)]"
               >
-                <PanelBottom className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline" translate="no">
-                  Tab
-                </span>
+                <PanelBottom className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline" translate="no">Tab</span>
               </button>
             </div>
           </div>
 
-          {/* Dock Body (height 160px when expanded) */}
           {!hideDock && (
             <div className="h-[164px] overflow-hidden">
-              {/* TAB 1: PBR MATERIALS BROWSER */}
+              {/* TAB 1: PBR MATERIALS */}
               {dockTab === 'materials' && (
                 <div className="flex h-full">
-                  {/* Category Rail */}
                   <div className="w-40 shrink-0 overflow-y-auto border-e border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-1.5 space-y-0.5 text-[11px]">
                     {(
                       [
                         { id: 'all', label: `${t(lang, 'filterAll')} (${props.materials.length})` },
-                        {
-                          id: 'favorites',
-                          label: `${t(lang, 'filterFavorites')} (${props.favoriteMaterialIds.length})`,
-                        },
-                        {
-                          id: 'recents',
-                          label: `${t(lang, 'filterRecents')} (${props.recentMaterialIds.length})`,
-                        },
+                        { id: 'favorites', label: `${t(lang, 'filterFavorites')} (${props.favoriteMaterialIds.length})` },
+                        { id: 'recents', label: `${t(lang, 'filterRecents')} (${props.recentMaterialIds.length})` },
                       ] as const
                     ).map((cat) => (
                       <button
@@ -1830,7 +2448,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                     ))}
                   </div>
 
-                  {/* Material Swatches Grid */}
                   <div className="flex-1 overflow-x-auto overflow-y-hidden p-2.5">
                     <div className="flex h-full items-stretch gap-2.5">
                       {filteredMaterials.slice(0, dockVisibleLimit).map((m) => {
@@ -1869,7 +2486,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                                 {lang === 'ar' ? m.nameAr : m.nameEn}
                               </span>
                             </button>
-
                             <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--sadeem-muted)]">
                               <span className="truncate font-mono-tabular" translate="no">
                                 {m.resolution} · {m.source === 'Poly Haven' ? 'PH' : m.source === 'ambientCG' ? 'aCG' : 'User'}
@@ -1877,10 +2493,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                               <button
                                 type="button"
                                 onClick={() => props.onToggleFavoriteMaterial(m.id)}
-                                aria-label={`Favorite ${m.nameEn}`}
                                 className={isFav ? 'text-[#4EB6F2]' : 'hover:text-[var(--sadeem-text)]'}
                               >
-                                <Star className="h-3 w-3" aria-hidden="true" />
+                                <Star className="h-3 w-3" />
                               </button>
                             </div>
                           </div>
@@ -1900,8 +2515,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </div>
               )}
 
-              {/* TAB 2: FURNITURE & DETAILS (.glb library + Polycount Analyzer) */}
-              {dockTab === 'furniture' && (
+              {/* TAB 2: FURNISH (Furniture / Lights / Audio / Hotspots) */}
+              {dockTab === 'furniture' && furnishSubTab === 'furniture' && (
                 <div className="flex h-full flex-col">
                   <div className="flex items-center justify-between border-b border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-3 py-1 text-[11px] text-[var(--sadeem-muted)]">
                     <span>{t(lang, 'clickToPlaceFurniture')}</span>
@@ -1916,43 +2531,25 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                           : tier === 'moderate'
                             ? 'text-[var(--sadeem-amber)]'
                             : 'text-[var(--sadeem-danger)]';
-                      const tierLabel =
-                        tier === 'optimal'
-                          ? t(lang, 'polyOptimal')
-                          : tier === 'moderate'
-                            ? t(lang, 'polyModerate')
-                            : t(lang, 'polyHeavy');
-
                       return (
                         <button
                           key={item.id}
                           type="button"
                           draggable
-                          onDragStart={(e) => {
-                            e.dataTransfer.setData('application/x-sadeem-furniture', item.id);
-                          }}
+                          onDragStart={(e) => e.dataTransfer.setData('application/x-sadeem-furniture', item.id)}
                           onClick={() => props.onPlaceFurniture(item.id)}
                           className="flex w-44 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5 text-start hover:border-[#4EB6F2]"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div
-                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/15"
-                              style={{ backgroundColor: item.accentColor }}
-                            >
-                              <Box className="h-4 w-4 text-[#071A26]" aria-hidden="true" />
-                            </div>
-                            <span className={`text-[10px] font-bold ${tierColor}`}>
-                              {tierLabel}
+                          <div className="flex items-start justify-between gap-2">
+                            <Box className="h-4 w-4 text-[var(--sadeem-accent-text)] shrink-0" />
+                            <span dir="ltr" className={`font-mono-tabular text-[10px] font-bold ${tierColor}`}>
+                              {compactNumber(item.triangles)} tris
                             </span>
                           </div>
-
-                          <div className="mt-2 min-w-0">
-                            <div className="truncate text-xs font-bold text-[var(--sadeem-text)]">
-                              {lang === 'ar' ? item.nameAr : item.nameEn}
-                            </div>
-                            <div className="mt-0.5 flex items-center justify-between font-mono-tabular text-[10px] text-[var(--sadeem-muted)]" dir="ltr">
-                              <span>{compactNumber(item.triangles)} tris</span>
-                              <span>{item.source}</span>
+                          <div>
+                            <div className="truncate text-xs font-bold">{lang === 'ar' ? item.nameAr : item.nameEn}</div>
+                            <div className="truncate text-[10px] text-[var(--sadeem-muted)]">
+                              {lang === 'ar' ? item.categoryAr : item.categoryEn} · {item.dimensionsM.join('×')}m
                             </div>
                           </div>
                         </button>
@@ -1962,55 +2559,138 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = (props) => {
                 </div>
               )}
 
-              {/* TAB 3: CAMERAS & PATH3D TOUR */}
-              {dockTab === 'cameras' && (
+              {dockTab === 'furniture' && furnishSubTab === 'lights' && (
                 <div className="flex h-full items-stretch gap-3 overflow-x-auto p-3">
+                  {(
+                    [
+                      { kind: 'spot', ar: 'سبوت لايت معماري', en: 'Architectural Spotlight', k: '3000K · Cone 38°' },
+                      { kind: 'cove_led', ar: 'شريط إضاءة مخفية (Cove LED)', en: 'Warm Cove LED Strip', k: '2700K · Indirect' },
+                      { kind: 'bollard', ar: 'عمود إضاءة حديقة (Bollard)', en: 'Garden Path Bollard', k: '3000K · Exterior' },
+                      { kind: 'point', ar: 'مصباح نقطي ناعم (Point)', en: 'Soft Fill Point Light', k: '3500K · Omni' },
+                    ] as Array<{ kind: CustomLightKind; ar: string; en: string; k: string }>
+                  ).map((lt) => (
+                    <button
+                      key={lt.kind}
+                      type="button"
+                      onClick={() => props.onAddCustomLight(lt.kind)}
+                      className="flex w-52 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-start hover:border-[#4EB6F2]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <Lightbulb className="h-5 w-5 text-amber-300" />
+                        <Plus className="h-4 w-4 text-[#4EB6F2]" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold">{lang === 'ar' ? lt.ar : lt.en}</div>
+                        <div dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">{lt.k}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {dockTab === 'furniture' && furnishSubTab === 'audio' && (
+                <div className="flex h-full items-stretch gap-3 overflow-x-auto p-3">
+                  {(
+                    [
+                      { preset: 'pool_water', ar: 'خرير ماء المسبح', en: 'Pool Water Ripple', hint: '14m · Loop' },
+                      { preset: 'birds_breeze', ar: 'عصافير ونسيم الحديقة', en: 'Garden Birds & Breeze', hint: '22m · Outdoor' },
+                      { preset: 'wind', ar: 'حفيف رياح هادئة', en: 'Soft Courtyard Wind', hint: '25m · Loop' },
+                      { preset: 'distant_city', ar: 'همس مدينة بعيد', en: 'Distant City Ambience', hint: '35m · Low-Pass' },
+                      { preset: 'custom_wav', ar: 'ملف صوتي مخصص (WAV/OGG)', en: 'Custom WAV / OGG Anchor', hint: 'Local File' },
+                    ] as Array<{ preset: AudioEmitterPreset; ar: string; en: string; hint: string }>
+                  ).map((au) => (
+                    <button
+                      key={au.preset}
+                      type="button"
+                      onClick={() => props.onAddAudioEmitter(au.preset)}
+                      className="flex w-48 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-start hover:border-[#4EB6F2]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <Volume2 className="h-5 w-5 text-emerald-400" />
+                        <Plus className="h-4 w-4 text-[#4EB6F2]" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold">{lang === 'ar' ? au.ar : au.en}</div>
+                        <div dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">{au.hint}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {dockTab === 'furniture' && furnishSubTab === 'hotspots' && (
+                <div className="flex h-full items-stretch gap-3 overflow-x-auto p-3">
+                  <button
+                    type="button"
+                    onClick={props.onAddHotspot}
+                    className="flex w-52 shrink-0 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#4EB6F2] bg-[#4EB6F2]/10 p-3 text-center hover:bg-[#4EB6F2]/20"
+                  >
+                    <MapPin className="h-6 w-6 text-[#4EB6F2]" />
+                    <span className="text-xs font-bold">
+                      {lang === 'ar' ? 'إضافة نقطة معلومات معمارية جديدة' : 'Place Architectural Hotspot Pin'}
+                    </span>
+                  </button>
+                  {props.hotspots.map((hs) => (
+                    <button
+                      key={hs.id}
+                      type="button"
+                      onClick={() => props.onSelectTarget({ kind: 'hotspot', hotspotId: hs.id })}
+                      className="flex w-52 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-start hover:border-[#4EB6F2]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="rounded bg-[#4EB6F2] px-1.5 py-0.5 text-[10px] font-bold text-[#071A26]">
+                          {hs.areaM2} m²
+                        </span>
+                        <MapPin className="h-3.5 w-3.5 text-[#4EB6F2]" />
+                      </div>
+                      <div>
+                        <div className="truncate text-xs font-bold">{lang === 'ar' ? hs.titleAr : hs.titleEn}</div>
+                        <div className="truncate text-[10px] text-[var(--sadeem-muted)]">
+                          {lang === 'ar' ? hs.noteAr : hs.noteEn}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* TAB 3: SAVED CAMERAS & DRONE VIDEO QUEUE */}
+              {dockTab === 'cameras' && (
+                <div className="flex h-full items-stretch gap-2.5 overflow-x-auto p-2.5">
+                  <button
+                    type="button"
+                    onClick={props.onAddCurrentCamera}
+                    className="flex w-40 shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#4EB6F2]/70 bg-[var(--sadeem-base)] p-3 hover:bg-[var(--sadeem-elevated)]"
+                  >
+                    <Plus className="h-5 w-5 text-[#4EB6F2]" />
+                    <span className="text-xs font-bold">{t(lang, 'addCameraPreset')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={props.onOpenCaptureVideoModal}
+                    className="flex w-44 shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-[#35A0E0] bg-[#4EB6F2] p-3 text-[#071A26] hover:bg-[#64C2F6]"
+                  >
+                    <Video className="h-5 w-5" />
+                    <span className="text-xs font-bold">
+                      {lang === 'ar' ? 'طابور فيديو الدرون و2× PNG' : 'Drone Video & 2× PNG'}
+                    </span>
+                  </button>
                   {props.savedCameras.map((cam) => (
                     <button
                       key={cam.id}
                       type="button"
                       onClick={() => props.onJumpToCamera(cam)}
-                      className="flex w-48 shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-2.5 text-start hover:border-[#4EB6F2]"
+                      className="flex w-48 shrink-0 flex-col justify-between rounded-xl border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] p-3 text-start hover:border-[#4EB6F2]"
                     >
-                      <div
-                        className="flex h-16 w-full items-end justify-between rounded-lg p-2"
-                        style={{
-                          background: `linear-gradient(135deg, #151C24 0%, ${cam.accentHex}55 100%)`,
-                        }}
-                      >
-                        <Camera className="h-4 w-4 text-white/85" aria-hidden="true" />
-                        <span className="font-mono-tabular text-[10px] font-semibold text-white/90" translate="no">
-                          FOV {cam.fov}°
+                      <div className="flex items-center justify-between">
+                        <Camera className="h-4 w-4 text-[var(--sadeem-accent-text)]" />
+                        <span dir="ltr" className="font-mono-tabular text-[10px] text-[var(--sadeem-muted)]">
+                          FOV {cam.fov}° · {cam.preset}
                         </span>
                       </div>
-                      <div className="mt-2 truncate text-xs font-bold">
-                        {lang === 'ar' ? cam.nameAr : cam.nameEn}
-                      </div>
+                      <div className="truncate text-xs font-bold">{lang === 'ar' ? cam.nameAr : cam.nameEn}</div>
                     </button>
                   ))}
-
-                  <div className="flex shrink-0 flex-col justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={props.onAddCurrentCamera}
-                      className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--sadeem-border)] bg-[var(--sadeem-base)] px-3.5 py-2 text-xs font-semibold hover:border-[#4EB6F2]"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-[var(--sadeem-accent-text)]" aria-hidden="true" />
-                      <span>{t(lang, 'addCameraPreset')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={props.onToggleTour}
-                      className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#4EB6F2] px-3.5 py-2 text-xs font-bold text-[#071A26] hover:bg-[#64C2F6]"
-                    >
-                      {props.tourPlaying ? (
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>{props.tourPlaying ? t(lang, 'stopTour') : t(lang, 'playTour')}</span>
-                    </button>
-                  </div>
                 </div>
               )}
             </div>
@@ -2033,7 +2713,7 @@ const MenuBtn: React.FC<{
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-start disabled:opacity-40 ${
+    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-start disabled:opacity-40 ${
       danger
         ? 'text-[var(--sadeem-danger)] hover:bg-[var(--sadeem-danger)]/10'
         : accent
@@ -2059,10 +2739,10 @@ const SliderRow: React.FC<{
   display: (v: number) => string;
   onChange: (v: number) => void;
 }> = ({ label, value, min, max, step, display, onChange }) => (
-  <label className="block space-y-1">
-    <div className="flex items-center justify-between text-[11px]">
+  <div className="space-y-1">
+    <div className="flex justify-between text-[11px]">
       <span className="text-[var(--sadeem-muted)]">{label}</span>
-      <span className="font-mono-tabular text-[var(--sadeem-text)]">{display(value)}</span>
+      <span className="font-mono-tabular font-semibold">{display(value)}</span>
     </div>
     <input
       type="range"
@@ -2071,7 +2751,8 @@ const SliderRow: React.FC<{
       step={step}
       value={value}
       onChange={(e) => onChange(parseFloat(e.target.value))}
+      aria-label={label}
       className="sadeem-range w-full"
     />
-  </label>
+  </div>
 );

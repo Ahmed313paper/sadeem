@@ -1,15 +1,17 @@
 export type ThemeMode = 'dark' | 'oled' | 'light';
 export type LangCode = 'ar' | 'en';
 export type UnitSystem = 'm' | 'cm';
+export type AreaUnitSystem = 'm2' | 'ft2';
 export type AppScreen = 'hub' | 'studio';
 export type HubTab = 'projects' | 'materials' | 'settings' | 'about';
 export type StudioMode = 'select' | 'paint' | 'furnish' | 'walk';
 export type PaintScope = 'face' | 'island' | 'material_slot' | 'replace_matching';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
-export type LightingPreset = 'day' | 'evening' | 'night';
+export type LightingPreset = 'morning' | 'day' | 'evening' | 'night';
 export type TonemapMode = 'AgX' | 'ACES';
 export type ProjectionMode = 'perspective' | 'orthographic';
 export type BottomDockTab = 'materials' | 'furniture' | 'cameras';
+export type FurnishSubTab = 'furniture' | 'lights' | 'audio' | 'hotspots';
 
 export type MaterialCategoryId =
   | 'plaster_walls'
@@ -133,6 +135,7 @@ export interface PlacedFurnitureItem {
   triangles: number;
   visible: boolean;
   locked: boolean;
+  levelId?: SceneLevelId;
 }
 
 export interface SavedCameraItem {
@@ -161,6 +164,31 @@ export interface SectionBoxState {
   max: [number, number, number];
 }
 
+export interface SunPathState {
+  city: string;
+  lat: number;
+  lon: number;
+  month: number; // 1..12
+  hour: number; // 5..21
+  northDeg: number; // 0..359
+  playingDayAnim: boolean;
+}
+
+export interface WeatherState {
+  clouds: number; // 0..1
+  fog: number; // 0..1
+  rain: boolean;
+  wetGroundSheen: boolean;
+  windStrength: number; // 0..1
+}
+
+export interface CustomLightingMood {
+  id: string;
+  nameEn: string;
+  nameAr: string;
+  environment: EnvironmentState;
+}
+
 export interface EnvironmentState {
   preset: LightingPreset;
   sunAzimuthDeg: number;
@@ -175,6 +203,8 @@ export interface EnvironmentState {
   ssao: boolean;
   glow: boolean;
   poolWaterRipples: boolean;
+  sunPath: SunPathState;
+  weather: WeatherState;
 }
 
 export type OutlinerGroupKey =
@@ -184,6 +214,43 @@ export type OutlinerGroupKey =
   | 'lights_probes'
   | 'cameras'
   | 'variants';
+
+export type SceneLevelId = 'site_pool' | 'level_0' | 'level_1' | 'roof';
+
+export interface SceneLevelConfig {
+  id: SceneLevelId;
+  nameEn: string;
+  nameAr: string;
+  elevationM: number;
+  visible: boolean;
+}
+
+export type RevitCategory =
+  | 'Wall'
+  | 'Floor'
+  | 'Roof'
+  | 'Door'
+  | 'Window'
+  | 'Curtain Wall'
+  | 'Stair'
+  | 'Furniture'
+  | 'Plumbing'
+  | 'Foliage'
+  | 'Pool'
+  | 'Road'
+  | 'Generic Model';
+
+export interface DoorRigConfig {
+  doorType: 'sliding' | 'hinged';
+  slideAxis: 'x' | 'z';
+  openingMin: number;
+  openingMax: number;
+  hingeSide: 'left' | 'right';
+  swingAngleDeg: number;
+  promptEn: string;
+  promptAr: string;
+  collisionPreset: 'trimesh' | 'box';
+}
 
 export interface SceneNodeInfo {
   id: string;
@@ -199,6 +266,14 @@ export interface SceneNodeInfo {
   interactiveDoor?: boolean;
   doorOpen?: boolean;
   highPolyWarning?: boolean;
+  // Phase 2 Deep Revit / Blender Intelligence
+  revitCategory?: RevitCategory;
+  levelId?: SceneLevelId;
+  dimensionsM?: [number, number, number];
+  customProps?: Record<string, string>;
+  boxColliderOverride?: boolean;
+  markedForDecimation?: boolean;
+  doorRig?: DoorRigConfig;
 }
 
 export interface ProjectSummary {
@@ -214,20 +289,195 @@ export interface ProjectSummary {
 }
 
 export interface SelectedTarget {
-  kind: 'surface' | 'furniture' | 'none';
+  kind: 'surface' | 'furniture' | 'light' | 'audio' | 'hotspot' | 'none';
   nodeId?: string;
   nodeLabel?: string;
   materialSlot?: string;
   islandId?: string;
   faceIds?: number[];
   furnitureId?: string;
+  lightId?: string;
+  audioId?: string;
+  hotspotId?: string;
+}
+
+export type MeasureMode = 'distance' | 'height' | 'area';
+export type MeasureSnapKind = 'vertex' | 'midpoint' | 'perpendicular' | 'surface';
+
+export interface SavedMeasurement {
+  id: string;
+  mode: MeasureMode;
+  points: [number, number, number][];
+  distanceM: number;
+  deltaXZM: number;
+  deltaYM: number;
+  areaM2: number;
 }
 
 export interface MeasureState {
   active: boolean;
+  mode: MeasureMode;
+  areaUnit: AreaUnitSystem;
+  snapEnabled: boolean;
+  activeSnapKind: MeasureSnapKind | null;
   pointA: [number, number, number] | null;
   pointB: [number, number, number] | null;
+  polygonPoints: [number, number, number][];
   distanceMeters: number | null;
+  deltaXZ: number | null;
+  deltaY: number | null;
+  areaM2: number | null;
+  saved: SavedMeasurement[];
+}
+
+export interface SnapConfig {
+  enabled: boolean;
+  floor: boolean;
+  wall: boolean;
+  ceiling: boolean;
+  tabletop: boolean;
+  wallStandoffM: number;
+  gridM: 0 | 0.05 | 0.1 | 0.25 | 0.5 | 1;
+  angleDeg: 0 | 15 | 45 | 90;
+}
+
+export type CustomLightKind = 'spot' | 'cove_led' | 'bollard' | 'point';
+
+export interface CustomLightItem {
+  id: string;
+  kind: CustomLightKind;
+  name: string;
+  position: [number, number, number];
+  colorTempK: number; // 2200..6500
+  useHexTint: boolean;
+  hexTint: string;
+  intensity: number;
+  rangeM: number;
+  coneAngleDeg: number;
+  castShadow: boolean;
+  autoDayNight: boolean;
+  enabled: boolean;
+}
+
+export type AudioEmitterPreset = 'pool_water' | 'birds_breeze' | 'wind' | 'distant_city' | 'custom_wav';
+
+export interface AudioEmitterItem {
+  id: string;
+  preset: AudioEmitterPreset;
+  name: string;
+  position: [number, number, number];
+  volumePct: number;
+  maxDistanceM: number;
+  loop: boolean;
+  indoorLowPassMuffling: boolean;
+  enabled: boolean;
+  customFileName?: string;
+}
+
+export interface ArchitecturalHotspot {
+  id: string;
+  titleEn: string;
+  titleAr: string;
+  areaM2: number;
+  materialTags: string[];
+  noteEn: string;
+  noteAr: string;
+  position: [number, number, number];
+  levelId: SceneLevelId;
+}
+
+export interface DroneKeyframe {
+  id: string;
+  name: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+  durationSec: number;
+  ease: 'linear' | 'ease_in_out';
+}
+
+export interface DroneTourConfig {
+  fps: 30 | 60;
+  resolution: '1920x1080' | '2560x1440' | '3840x2160';
+  bitratePreset: 'standard' | 'high' | 'archival';
+  keyframes: DroneKeyframe[];
+}
+
+export interface LaunchScreenConfig {
+  title: string;
+  subtitle: string;
+  architect: string;
+  coverImageUrl: string;
+  accentColor: string;
+  showWalkthroughBtn: boolean;
+  showDroneTourBtn: boolean;
+  showRoomSelectBtn: boolean;
+  showSettingsBtn: boolean;
+  showExitBtn: boolean;
+  kioskIdleSec: 0 | 30 | 60 | 120 | 300;
+  kioskCycleLighting: boolean;
+}
+
+export interface StandaloneExportPreset {
+  target: 'windows_x64' | 'linux_x64' | 'macos_arm64';
+  displayName: string;
+  version: string;
+  includeLaunchScreen: boolean;
+  defaultQuality: 'performance' | 'balanced' | 'high';
+  inputMode: 'play_only' | 'play_and_paint';
+}
+
+export type InputGlyphStyle = 'auto' | 'keyboard' | 'xbox' | 'playstation';
+export type InputDeviceKind = 'keyboard' | 'xbox' | 'playstation';
+
+export type BindableActionId =
+  | 'move_forward'
+  | 'move_back'
+  | 'move_left'
+  | 'move_right'
+  | 'sprint'
+  | 'jump_swim_up'
+  | 'crouch_dive'
+  | 'interact'
+  | 'toggle_fly'
+  | 'flashlight'
+  | 'cycle_lighting'
+  | 'zoom_camera'
+  | 'measure_tool'
+  | 'play_mode'
+  | 'clean_capture'
+  | 'pause_menu';
+
+export interface InputBindingsConfig {
+  activeGlyphs: InputGlyphStyle;
+  keyboard: Record<BindableActionId, string>;
+  mouse: {
+    sensitivity: number;
+    zoomSpeed: number;
+    invertX: boolean;
+    invertY: boolean;
+    panButton: 'MMB' | 'RMB';
+    orbitModifier: 'Shift+MMB' | 'Alt+LMB';
+  };
+  gamepad: {
+    deadzone: number; // 0.05..0.35
+    sensitivity: number;
+    invertX: boolean;
+    invertY: boolean;
+    vibration: boolean;
+    lookSmoothing: number; // 0..0.85
+    buttons: Record<BindableActionId, string>;
+  };
+}
+
+export interface ArrayPreviewConfig {
+  active: boolean;
+  sourceFurnitureId: string;
+  count: number;
+  spacingM: number;
+  axis: 'x' | 'z';
+  fitTotalDistance: boolean;
+  totalDistanceM: number;
 }
 
 export type SettingsSubPage =
@@ -248,16 +498,19 @@ export interface AppSettings {
   shadowMapRes: 1024 | 2048;
   fpsCap: 30 | 60 | 0;
   renderScale: 75 | 100;
+  adaptiveFpsGuard: boolean;
+  adaptiveFpsTarget: 24 | 30 | 45;
   // Navigation & Controls
   defaultNavMode: 'revit' | 'walkthrough';
   mouseSensitivity: number;
   zoomSpeed: number;
   invertY: boolean;
   eyeHeightM: number;
+  inputBindings: InputBindingsConfig;
   // Paths & Storage
   libraryPath: string;
   screenshotPath: string;
-  autoSaveIntervalMin: 0 | 5 | 10;
+  autoSaveIntervalMin: 0 | 2 | 5 | 10;
   // Audio
   audioMasterMute: boolean;
   volFootsteps: number;
@@ -297,14 +550,24 @@ export interface DiagnosticNotice {
 export interface HistorySnapshot {
   materialOverrides: MaterialOverride[];
   placedFurniture: PlacedFurnitureItem[];
+  customLights: CustomLightItem[];
+  audioEmitters: AudioEmitterItem[];
+  hotspots: ArchitecturalHotspot[];
   environment: EnvironmentState;
   sectionBox: SectionBoxState;
 }
 
+export interface HistoryEntry {
+  snapshot: HistorySnapshot;
+  labelEn: string;
+  labelAr: string;
+  timestampIso: string;
+}
+
 export interface HistoryState {
-  past: HistorySnapshot[];
-  present: HistorySnapshot;
-  future: HistorySnapshot[];
+  past: HistoryEntry[];
+  present: HistoryEntry;
+  future: HistoryEntry[];
 }
 
 export interface ViewportTelemetry {
@@ -313,10 +576,16 @@ export interface ViewportTelemetry {
   triangles: number;
   drawCalls: number;
   isSoftwareGl: boolean;
+  cameraPos?: [number, number, number];
+  cameraYawDeg?: number;
+  inPool?: boolean;
+  zoneLabelEn?: string;
+  zoneLabelAr?: string;
+  adaptiveThrottleLevel?: number; // 0 = off, 1..4 throttled
 }
 
 export interface SadeemProjectFile {
-  schema_version: '1.0';
+  schema_version: '1.1';
   app: 'com.mirva.sadeem';
   project_name: string;
   source_glb: {
@@ -325,6 +594,28 @@ export interface SadeemProjectFile {
     units: 'meters';
     up_axis: '+Y';
   };
+  launch_screen: {
+    title: string;
+    subtitle: string;
+    architect: string;
+    accent: string;
+    kiosk_idle_sec: number;
+  };
+  input_bindings: {
+    active_glyphs: InputGlyphStyle;
+    keyboard: Record<string, string>;
+    mouse: { sensitivity: number; zoom_speed: number; invert_x: boolean; invert_y: boolean };
+    gamepad: { deadzone: number; sensitivity: number; invert_x: boolean; invert_y: boolean; vibration: boolean };
+  };
+  levels: Array<{ id: SceneLevelId; name: string; elevation_m: number; visible: boolean }>;
+  doors: Array<{
+    node_id: string;
+    door_type: 'sliding' | 'hinged';
+    slide_axis: 'x' | 'z';
+    opening_min: number;
+    opening_max: number;
+    collision: 'trimesh' | 'box';
+  }>;
   material_overrides: Array<{
     target_node: string;
     scope: PaintScope;
@@ -350,10 +641,62 @@ export interface SadeemProjectFile {
     snap_to_surface: boolean;
     collision: boolean;
   }>;
+  custom_lights: Array<{
+    id: string;
+    kind: CustomLightKind;
+    name: string;
+    position: [number, number, number];
+    color_temp_k: number;
+    intensity: number;
+    range_m: number;
+    cast_shadow: boolean;
+    auto_day_night: boolean;
+  }>;
+  audio_emitters: Array<{
+    id: string;
+    preset: AudioEmitterPreset;
+    name: string;
+    position: [number, number, number];
+    volume_pct: number;
+    max_distance_m: number;
+    indoor_lowpass_muffling: boolean;
+  }>;
+  hotspots: Array<{
+    id: string;
+    title_en: string;
+    title_ar: string;
+    area_m2: number;
+    material_tags: string[];
+    note_en: string;
+    note_ar: string;
+    position: [number, number, number];
+  }>;
+  measurements: Array<{
+    id: string;
+    mode: MeasureMode;
+    points: [number, number, number][];
+    distance_m: number;
+    area_m2: number;
+  }>;
   environment: {
     preset: LightingPreset;
     sun_azimuth_deg: number;
     sun_elevation_deg: number;
+    sun_path: {
+      city: string;
+      lat: number;
+      lon: number;
+      month: number;
+      hour: number;
+      north_deg: number;
+    };
+    weather: {
+      clouds: number;
+      fog: number;
+      rain: boolean;
+      wet_ground_sheen: boolean;
+      wind_strength: number;
+    };
     hdri_id: string;
     tonemap: TonemapMode;
     exposure: number;
@@ -364,6 +707,10 @@ export interface SadeemProjectFile {
     glow: boolean;
     pool_water_ripples: boolean;
   };
+  walkthrough: {
+    eye_height_m: number;
+    adaptive_fps_target: number;
+  };
   cameras: Array<{
     id: string;
     name: string;
@@ -372,6 +719,19 @@ export interface SadeemProjectFile {
     fov: number;
     preset: LightingPreset;
   }>;
+  drone_tour: {
+    fps: 30 | 60;
+    resolution: string;
+    keyframes: Array<{
+      id: string;
+      name: string;
+      position: [number, number, number];
+      target: [number, number, number];
+      fov: number;
+      duration_sec: number;
+      ease: 'linear' | 'ease_in_out';
+    }>;
+  };
   design_variants: Array<{
     id: string;
     name: string;
@@ -381,5 +741,12 @@ export interface SadeemProjectFile {
     enabled: boolean;
     min: [number, number, number];
     max: [number, number, number];
+  };
+  export_preset: {
+    target: string;
+    display_name: string;
+    version: string;
+    default_quality: string;
+    mode: string;
   };
 }

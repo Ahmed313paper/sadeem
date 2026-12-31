@@ -1,8 +1,15 @@
 import {
+  ArchitecturalHotspot,
+  AudioEmitterItem,
+  CustomLightItem,
   DesignVariantItem,
+  DroneTourConfig,
   EnvironmentState,
+  HistoryEntry,
   HistorySnapshot,
   HistoryState,
+  InputBindingsConfig,
+  LaunchScreenConfig,
   MaterialOverride,
   PaintScope,
   PBRMaterialItem,
@@ -11,29 +18,48 @@ import {
   ProjectSummary,
   SadeemProjectFile,
   SavedCameraItem,
+  SavedMeasurement,
+  SceneLevelConfig,
   SceneNodeInfo,
   SectionBoxState,
+  StandaloneExportPreset,
   UnitSystem,
 } from '../types/sadeem';
+import { DEFAULT_INPUT_BINDINGS } from './phase2Logic';
 
 export const MAX_HISTORY_ENTRIES = 50;
 
 export function createInitialHistory(present: HistorySnapshot): HistoryState {
   return {
     past: [],
-    present,
+    present: {
+      snapshot: present,
+      labelEn: 'Initial Project State',
+      labelAr: 'الحالة الابتدائية للمشروع',
+      timestampIso: new Date().toISOString(),
+    },
     future: [],
   };
 }
 
-export function pushHistory(state: HistoryState, nextPresent: HistorySnapshot): HistoryState {
+export function pushHistory(
+  state: HistoryState,
+  nextPresent: HistorySnapshot,
+  labelEn = 'Scene Edit',
+  labelAr = 'تعديل في المشهد',
+): HistoryState {
   const past = [...state.past, state.present];
   if (past.length > MAX_HISTORY_ENTRIES) {
     past.shift();
   }
   return {
     past,
-    present: nextPresent,
+    present: {
+      snapshot: nextPresent,
+      labelEn,
+      labelAr,
+      timestampIso: new Date().toISOString(),
+    },
     future: [],
   };
 }
@@ -60,6 +86,19 @@ export function redoHistory(state: HistoryState): HistoryState {
   };
 }
 
+/**
+ * Jumps directly to any index inside the flattened [past, present, future] timeline.
+ */
+export function jumpToHistoryIndex(state: HistoryState, targetIndex: number): HistoryState {
+  const all: HistoryEntry[] = [...state.past, state.present, ...state.future];
+  if (targetIndex < 0 || targetIndex >= all.length) return state;
+  return {
+    past: all.slice(0, targetIndex),
+    present: all[targetIndex],
+    future: all.slice(targetIndex + 1),
+  };
+}
+
 export interface PaintRequest {
   targetNode: string;
   materialSlot: string;
@@ -70,13 +109,6 @@ export interface PaintRequest {
   appendFaces?: boolean;
 }
 
-/**
- * Applies a non-destructive material override according to the active Paint Scope.
- * - face: affects only the specific faceIds on targetNode (merges faces when appendFaces=true)
- * - island: affects the connected sub-mesh islandId on targetNode
- * - material_slot: affects all faces of targetNode sharing that materialSlot
- * - replace_matching: replaces all overrides/slots matching materialSlot globally
- */
 export function applyMaterialOverride(
   existing: MaterialOverride[],
   req: PaintRequest,
@@ -145,7 +177,6 @@ export function applyMaterialOverride(
     ];
   }
 
-  // Scope === 'face'
   if (req.appendFaces) {
     const lastFaceMatchIndex = [...existing]
       .reverse()
@@ -162,7 +193,6 @@ export function applyMaterialOverride(
     }
   }
 
-  // Remove exact overlapping faceIds from older face-level overrides on the same node
   const faceSet = new Set(req.faceIds);
   const cleaned: MaterialOverride[] = [];
   for (const ov of existing) {
@@ -182,10 +212,6 @@ export function applyMaterialOverride(
   ];
 }
 
-/**
- * Resolves the active MaterialOverride for a specific (nodeId, faceIndex, islandId).
- * Last matching override wins (later face overrides layer on top of slot/global overrides).
- */
 export function resolveOverrideForFace(
   overrides: MaterialOverride[],
   nodeId: string,
@@ -210,9 +236,6 @@ export function resolveOverrideForFace(
   return matched;
 }
 
-/**
- * Rule-based Revit/GLB surface name auto-mapper to CC0 PBR materials.
- */
 export function autoMapRevitSurface(
   surfaceName: string,
   materials: PBRMaterialItem[],
@@ -234,9 +257,6 @@ export function autoMapRevitSurface(
   return bestMatch ? bestMatch.mat : null;
 }
 
-/**
- * Analyzes triangle count against 4GB VRAM workstation budgets (Quadro M2200).
- */
 export function analyzePolycount(triangles: number): PolyTier {
   if (triangles <= 25000) return 'optimal';
   if (triangles <= 85000) return 'moderate';
@@ -250,10 +270,6 @@ export function formatUnitDistance(meters: number, units: UnitSystem): string {
   return `${meters.toFixed(2)} m`;
 }
 
-/**
- * Strict semver comparison for `sadeem-vX.Y.Z` release tags.
- * Returns 1 if a > b, -1 if a < b, 0 if equal.
- */
 export function parseSadeemVersionTag(tag: string): [number, number, number] | null {
   const match = /^sadeem-v(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
   if (!match) return null;
@@ -301,19 +317,37 @@ export function findLatestSadeemRelease(
 }
 
 /**
- * Serializes live editor state into the exact non-destructive `project.sadeem` v1.0 schema.
+ * Serializes live editor state into the non-destructive `project.sadeem` v1.1 schema.
  */
 export function buildSadeemProjectJson(params: {
   project: ProjectSummary;
   overrides: MaterialOverride[];
   placedFurniture: PlacedFurnitureItem[];
+  customLights?: CustomLightItem[];
+  audioEmitters?: AudioEmitterItem[];
+  hotspots?: ArchitecturalHotspot[];
+  measurements?: SavedMeasurement[];
+  levels?: SceneLevelConfig[];
+  nodes?: SceneNodeInfo[];
   environment: EnvironmentState;
   cameras: SavedCameraItem[];
+  droneTour?: DroneTourConfig;
   variants: DesignVariantItem[];
   sectionBox: SectionBoxState;
+  launchScreen?: LaunchScreenConfig;
+  inputBindings?: InputBindingsConfig;
+  eyeHeightM?: number;
+  adaptiveFpsTarget?: number;
+  exportPreset?: StandaloneExportPreset;
 }): SadeemProjectFile {
+  const ib = params.inputBindings ?? DEFAULT_INPUT_BINDINGS;
+  const ls = params.launchScreen;
+  const ep = params.exportPreset;
+  const sp = params.environment.sunPath;
+  const w = params.environment.weather;
+
   return {
-    schema_version: '1.0',
+    schema_version: '1.1',
     app: 'com.mirva.sadeem',
     project_name: params.project.name,
     source_glb: {
@@ -322,6 +356,46 @@ export function buildSadeemProjectJson(params: {
       units: 'meters',
       up_axis: '+Y',
     },
+    launch_screen: {
+      title: ls?.title ?? params.project.name,
+      subtitle: ls?.subtitle ?? 'Architectural Walkthrough',
+      architect: ls?.architect ?? 'MIRVA Studio',
+      accent: ls?.accentColor ?? '#4EB6F2',
+      kiosk_idle_sec: ls?.kioskIdleSec ?? 0,
+    },
+    input_bindings: {
+      active_glyphs: ib.activeGlyphs,
+      keyboard: { ...ib.keyboard },
+      mouse: {
+        sensitivity: ib.mouse.sensitivity,
+        zoom_speed: ib.mouse.zoomSpeed,
+        invert_x: ib.mouse.invertX,
+        invert_y: ib.mouse.invertY,
+      },
+      gamepad: {
+        deadzone: ib.gamepad.deadzone,
+        sensitivity: ib.gamepad.sensitivity,
+        invert_x: ib.gamepad.invertX,
+        invert_y: ib.gamepad.invertY,
+        vibration: ib.gamepad.vibration,
+      },
+    },
+    levels: (params.levels ?? []).map((lv) => ({
+      id: lv.id,
+      name: lv.nameEn,
+      elevation_m: lv.elevationM,
+      visible: lv.visible,
+    })),
+    doors: (params.nodes ?? [])
+      .filter((n) => n.doorRig)
+      .map((n) => ({
+        node_id: n.id,
+        door_type: n.doorRig!.doorType,
+        slide_axis: n.doorRig!.slideAxis,
+        opening_min: n.doorRig!.openingMin,
+        opening_max: n.doorRig!.openingMax,
+        collision: n.doorRig!.collisionPreset,
+      })),
     material_overrides: params.overrides.map((ov) => ({
       target_node: ov.targetNode,
       scope: ov.scope,
@@ -351,10 +425,62 @@ export function buildSadeemProjectJson(params: {
       snap_to_surface: f.snapToSurface,
       collision: f.collisionEnabled,
     })),
+    custom_lights: (params.customLights ?? []).map((l) => ({
+      id: l.id,
+      kind: l.kind,
+      name: l.name,
+      position: l.position.map((v) => Number(v.toFixed(2))) as [number, number, number],
+      color_temp_k: l.colorTempK,
+      intensity: Number(l.intensity.toFixed(2)),
+      range_m: Number(l.rangeM.toFixed(1)),
+      cast_shadow: l.castShadow,
+      auto_day_night: l.autoDayNight,
+    })),
+    audio_emitters: (params.audioEmitters ?? []).map((a) => ({
+      id: a.id,
+      preset: a.preset,
+      name: a.name,
+      position: a.position.map((v) => Number(v.toFixed(2))) as [number, number, number],
+      volume_pct: a.volumePct,
+      max_distance_m: a.maxDistanceM,
+      indoor_lowpass_muffling: a.indoorLowPassMuffling,
+    })),
+    hotspots: (params.hotspots ?? []).map((h) => ({
+      id: h.id,
+      title_en: h.titleEn,
+      title_ar: h.titleAr,
+      area_m2: h.areaM2,
+      material_tags: h.materialTags,
+      note_en: h.noteEn,
+      note_ar: h.noteAr,
+      position: h.position.map((v) => Number(v.toFixed(2))) as [number, number, number],
+    })),
+    measurements: (params.measurements ?? []).map((m) => ({
+      id: m.id,
+      mode: m.mode,
+      points: m.points,
+      distance_m: m.distanceM,
+      area_m2: m.areaM2,
+    })),
     environment: {
       preset: params.environment.preset,
       sun_azimuth_deg: Math.round(params.environment.sunAzimuthDeg),
       sun_elevation_deg: Math.round(params.environment.sunElevationDeg),
+      sun_path: {
+        city: sp.city,
+        lat: sp.lat,
+        lon: sp.lon,
+        month: sp.month,
+        hour: Number(sp.hour.toFixed(2)),
+        north_deg: Math.round(sp.northDeg),
+      },
+      weather: {
+        clouds: Number(w.clouds.toFixed(2)),
+        fog: Number(w.fog.toFixed(2)),
+        rain: w.rain,
+        wet_ground_sheen: w.wetGroundSheen,
+        wind_strength: Number(w.windStrength.toFixed(2)),
+      },
       hdri_id: params.environment.hdriId,
       tonemap: params.environment.tonemap,
       exposure: Number(params.environment.exposure.toFixed(2)),
@@ -365,6 +491,10 @@ export function buildSadeemProjectJson(params: {
       glow: params.environment.glow,
       pool_water_ripples: params.environment.poolWaterRipples,
     },
+    walkthrough: {
+      eye_height_m: Number((params.eyeHeightM ?? 1.65).toFixed(2)),
+      adaptive_fps_target: params.adaptiveFpsTarget ?? 30,
+    },
     cameras: params.cameras.map((c) => ({
       id: c.id,
       name: c.nameEn,
@@ -373,6 +503,19 @@ export function buildSadeemProjectJson(params: {
       fov: c.fov,
       preset: c.preset,
     })),
+    drone_tour: {
+      fps: params.droneTour?.fps ?? 30,
+      resolution: params.droneTour?.resolution ?? '1920x1080',
+      keyframes: (params.droneTour?.keyframes ?? []).map((k) => ({
+        id: k.id,
+        name: k.name,
+        position: k.position,
+        target: k.target,
+        fov: k.fov,
+        duration_sec: k.durationSec,
+        ease: k.ease,
+      })),
+    },
     design_variants: params.variants.map((v) => ({
       id: v.id,
       name: v.nameEn,
@@ -383,12 +526,16 @@ export function buildSadeemProjectJson(params: {
       min: params.sectionBox.min,
       max: params.sectionBox.max,
     },
+    export_preset: {
+      target: ep?.target ?? 'windows_x64',
+      display_name: ep?.displayName ?? params.project.name,
+      version: ep?.version ?? '1.0.0',
+      default_quality: ep?.defaultQuality ?? 'balanced',
+      mode: ep?.inputMode ?? 'play_only',
+    },
   };
 }
 
-/**
- * Hierarchical Escape / Back navigation state machine (MIRVA guardrail #6).
- */
 export interface EscapeContext {
   hasOpenModal: boolean;
   cleanCapture: boolean;
@@ -399,10 +546,15 @@ export interface EscapeContext {
   screen: 'hub' | 'studio';
   hubTab: 'projects' | 'materials' | 'settings' | 'about';
   settingsSubPageOpen: boolean;
+  playModeActive?: boolean;
+  playPauseOpen?: boolean;
+  launchScreenOpen?: boolean;
 }
 
 export type EscapeAction =
   | 'close_modal'
+  | 'close_launch_screen'
+  | 'toggle_play_pause'
   | 'exit_clean_capture'
   | 'cancel_eyedropper'
   | 'cancel_measure'
@@ -414,9 +566,11 @@ export type EscapeAction =
 
 export function resolveEscapeAction(ctx: EscapeContext): EscapeAction {
   if (ctx.hasOpenModal) return 'close_modal';
-  if (ctx.cleanCapture) return 'exit_clean_capture';
+  if (ctx.launchScreenOpen) return 'close_launch_screen';
   if (ctx.settingsSubPageOpen) return 'close_settings_subpage';
   if (ctx.settingsOpenInStudio) return 'close_studio_settings';
+  if (ctx.playModeActive) return 'toggle_play_pause';
+  if (ctx.cleanCapture) return 'exit_clean_capture';
   if (ctx.screen === 'studio') {
     if (ctx.eyedropperActive) return 'cancel_eyedropper';
     if (ctx.measureActive) return 'cancel_measure';
@@ -429,9 +583,6 @@ export function resolveEscapeAction(ctx: EscapeContext): EscapeAction {
   return 'noop';
 }
 
-/**
- * Computes honest local storage size in KB (never returns fake 0 MB if data exists).
- */
 export function estimateLocalStorageBytes(): number {
   if (typeof window === 'undefined' || !window.localStorage) return 0;
   let total = 0;

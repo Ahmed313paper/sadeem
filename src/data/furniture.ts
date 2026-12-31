@@ -1,10 +1,160 @@
 import {
+  ArchitecturalHotspot,
+  AudioEmitterItem,
+  CustomLightItem,
   DesignVariantItem,
+  DroneTourConfig,
   FurnitureCatalogItem,
   ProjectSummary,
   SavedCameraItem,
+  SceneLevelConfig,
   SceneNodeInfo,
 } from '../types/sadeem';
+
+export const INITIAL_LEVELS: SceneLevelConfig[] = [
+  { id: 'site_pool', nameEn: 'Site / Pool', nameAr: 'الموقع والمسبح', elevationM: -1.0, visible: true },
+  { id: 'level_0', nameEn: 'Level 0 — Ground', nameAr: 'الطابق الأرضي L0', elevationM: 0.0, visible: true },
+  { id: 'level_1', nameEn: 'Level 1 — Upper', nameAr: 'الطابق العلوي L1', elevationM: 3.4, visible: true },
+  { id: 'roof', nameEn: 'Roof Slab', nameAr: 'سقف المظلة', elevationM: 3.8, visible: true },
+];
+
+export const INITIAL_CUSTOM_LIGHTS: CustomLightItem[] = [
+  {
+    id: 'cl_courtyard_bollard_1',
+    kind: 'bollard',
+    name: 'Courtyard Path Bollard',
+    position: [-4.4, 0.55, 5.1],
+    colorTempK: 2900,
+    useHexTint: false,
+    hexTint: '#FFB870',
+    intensity: 1.5,
+    rangeM: 6.0,
+    coneAngleDeg: 60,
+    castShadow: false,
+    autoDayNight: true,
+    enabled: true,
+  },
+  {
+    id: 'cl_kitchen_spot',
+    kind: 'spot',
+    name: 'Kitchen Island Spot',
+    position: [-2.8, 3.3, -2.5],
+    colorTempK: 3400,
+    useHexTint: false,
+    hexTint: '#FFD2A6',
+    intensity: 2.2,
+    rangeM: 7.5,
+    coneAngleDeg: 42,
+    castShadow: false,
+    autoDayNight: false,
+    enabled: true,
+  },
+];
+
+export const INITIAL_AUDIO_EMITTERS: AudioEmitterItem[] = [
+  {
+    id: 'aud_pool_water',
+    preset: 'pool_water',
+    name: 'Courtyard Pool Ripples',
+    position: [4.3, 0.25, 2.8],
+    volumePct: 68,
+    maxDistanceM: 12,
+    loop: true,
+    indoorLowPassMuffling: true,
+    enabled: true,
+  },
+  {
+    id: 'aud_olive_birds',
+    preset: 'birds_breeze',
+    name: 'Olive Courtyard Breeze & Birds',
+    position: [-3.2, 2.1, 3.4],
+    volumePct: 52,
+    maxDistanceM: 16,
+    loop: true,
+    indoorLowPassMuffling: true,
+    enabled: true,
+  },
+];
+
+export const INITIAL_HOTSPOTS: ArchitecturalHotspot[] = [
+  {
+    id: 'hs_courtyard_gallery',
+    titleEn: 'Courtyard Gallery & Poolside',
+    titleAr: 'فناء الفيلا والمسبح الفيروزي',
+    areaM2: 64.5,
+    materialTags: ['Honed Limestone', 'Roman Travertine', 'Smooth Ivory Plaster'],
+    noteEn: 'Curved acoustic plaster courtyard wall with recessed 3000K warm cove LED framing the sunken turquoise pool.',
+    noteAr: 'جدار فناء منحني من الجص العاجي الناعم مع شريط إضاءة مخفية 3000K يحيط بالمسبح الفيروزي الغاطس.',
+    position: [2.2, 1.35, 5.4],
+    levelId: 'site_pool',
+  },
+  {
+    id: 'hs_living_pavilion',
+    titleEn: 'Living Pavilion & Walnut Grid Door',
+    titleAr: 'الصالة الرئيسية وباب الجوز الشبكي',
+    areaM2: 58.2,
+    materialTags: ['Warm Walnut Chevron', 'Fluted Walnut Ripado', 'Cream Bouclé'],
+    noteEn: 'Full-height 3×4 walnut mullion sliding door opens seamlessly onto the limestone deck for indoor-outdoor living.',
+    noteAr: 'باب سحاب شبكي من خشب الجوز بتقسيم 3×4 ينزلق بانسيابية لدمج الصالة الداخلية مع التراس الخارجي.',
+    position: [-1.6, 1.5, -1.8],
+    levelId: 'level_0',
+  },
+  {
+    id: 'hs_kitchen_island',
+    titleEn: 'Marble Waterfall Kitchen Island',
+    titleAr: 'جزيرة المطبخ والرخام الكريمي',
+    areaM2: 22.4,
+    materialTags: ['Cream Veined Marble', 'Brushed Satin Brass', 'Fluted Walnut'],
+    noteEn: 'Monolithic cream veined marble waterfall counter paired with fluted walnut cabinetry and brushed brass fixtures.',
+    noteAr: 'سطح رخام كريمي معرق متدفق مع خزائن جوز مضلع وتفاصيل من النحاس المصقول ساتان.',
+    position: [-3.4, 1.4, -3.5],
+    levelId: 'level_0',
+  },
+];
+
+export const INITIAL_DRONE_TOUR: DroneTourConfig = {
+  fps: 30,
+  resolution: '1920x1080',
+  bitratePreset: 'high',
+  keyframes: [
+    {
+      id: 'kf_1',
+      name: 'Courtyard Approach',
+      position: [11.2, 6.4, 12.6],
+      target: [0.0, 1.3, 0.2],
+      fov: 46,
+      durationSec: 4.5,
+      ease: 'ease_in_out',
+    },
+    {
+      id: 'kf_2',
+      name: 'Poolside Glide',
+      position: [9.2, 2.5, 4.8],
+      target: [2.4, 0.8, 1.8],
+      fov: 48,
+      durationSec: 4.0,
+      ease: 'ease_in_out',
+    },
+    {
+      id: 'kf_3',
+      name: 'Living Pavilion Interior',
+      position: [3.8, 2.1, 4.4],
+      target: [-2.4, 1.4, -2.2],
+      fov: 50,
+      durationSec: 4.5,
+      ease: 'ease_in_out',
+    },
+    {
+      id: 'kf_4',
+      name: 'Architectural Aerial',
+      position: [12.5, 13.8, 12.2],
+      target: [0.0, 0.6, 0.5],
+      fov: 42,
+      durationSec: 5.0,
+      ease: 'ease_in_out',
+    },
+  ],
+};
 
 export const FURNITURE_CATALOG: FurnitureCatalogItem[] = [
   {
@@ -175,6 +325,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 4820,
     visible: true,
     locked: false,
+    revitCategory: 'Wall',
+    levelId: 'site_pool',
+    dimensionsM: [11.4, 0.42, 3.4],
+    customProps: { RevitFamily: 'Basic Wall: Courtyard Arc 420mm', FireRating: '2HR', Phase: 'New Construction' },
   },
   {
     id: 'Living_Wall_North',
@@ -187,6 +341,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 1420,
     visible: true,
     locked: false,
+    revitCategory: 'Wall',
+    levelId: 'level_0',
+    dimensionsM: [9.2, 0.34, 3.5],
+    customProps: { RevitFamily: 'Basic Wall: Insulated Block 340mm', AcousticSTC: '54' },
   },
   {
     id: 'Living_Wall_West',
@@ -199,6 +357,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 1640,
     visible: true,
     locked: false,
+    revitCategory: 'Wall',
+    levelId: 'level_0',
+    dimensionsM: [0.34, 6.8, 3.5],
+    customProps: { RevitFamily: 'Basic Wall: Insulated Block 340mm', Structural: 'Yes' },
   },
   {
     id: 'Living_Floor_Chevron',
@@ -211,6 +373,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 1120,
     visible: true,
     locked: false,
+    revitCategory: 'Floor',
+    levelId: 'level_0',
+    dimensionsM: [9.2, 6.6, 0.22],
+    customProps: { RevitFamily: 'Floor: Timber Chevron Finish', AreaM2: '60.7 m²' },
   },
   {
     id: 'Courtyard_Terrace_Deck',
@@ -223,6 +389,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 1840,
     visible: true,
     locked: false,
+    revitCategory: 'Floor',
+    levelId: 'site_pool',
+    dimensionsM: [14.0, 9.8, 0.18],
+    customProps: { RevitFamily: 'Floor: Honed Limestone Paver', SlipRating: 'R11' },
   },
   {
     id: 'Kitchen_Island_Credenza',
@@ -235,6 +405,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 6480,
     visible: true,
     locked: false,
+    revitCategory: 'Plumbing',
+    levelId: 'level_0',
+    dimensionsM: [3.2, 1.05, 0.92],
+    customProps: { RevitFamily: 'Casework: Waterfall Island 3200', Countertop: 'Calacatta Cream' },
   },
   {
     id: 'Sunken_Pool_Cavity',
@@ -247,6 +421,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 7860,
     visible: true,
     locked: false,
+    revitCategory: 'Pool',
+    levelId: 'site_pool',
+    dimensionsM: [5.8, 4.8, 1.2],
+    customProps: { RevitFamily: 'Site: Sunken Lap Basin', VolumeM3: '33.4 m³', Buoyancy: 'Enabled' },
   },
   {
     id: 'Pergola_Canopy_Roof',
@@ -259,6 +437,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 2940,
     visible: true,
     locked: false,
+    revitCategory: 'Roof',
+    levelId: 'roof',
+    dimensionsM: [10.7, 8.3, 0.46],
+    customProps: { RevitFamily: 'Basic Roof: Cantilevered Slab 460mm', Fascia: 'Anodized Bronze' },
   },
   // Interactive Doors & Windows
   {
@@ -274,6 +456,21 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     locked: false,
     interactiveDoor: true,
     doorOpen: false,
+    revitCategory: 'Door',
+    levelId: 'level_0',
+    dimensionsM: [5.55, 0.18, 2.75],
+    customProps: { RevitFamily: 'Door: Walnut Grid 3x4 Pocket', Glazing: 'Low-E Clear 12mm' },
+    doorRig: {
+      doorType: 'sliding',
+      slideAxis: 'x',
+      openingMin: -2.4,
+      openingMax: 0.0,
+      hingeSide: 'left',
+      swingAngleDeg: 90,
+      promptEn: 'Open Sliding Door',
+      promptAr: 'فتح الباب السحاب',
+      collisionPreset: 'trimesh',
+    },
   },
   {
     id: 'Door-111',
@@ -287,6 +484,22 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     visible: true,
     locked: false,
     highPolyWarning: true,
+    revitCategory: 'Door',
+    levelId: 'level_1',
+    dimensionsM: [1.1, 0.12, 2.4],
+    customProps: { RevitFamily: 'Ornate Entry Door_Revit111', MeshAlert: 'Needs Blender Decimate <25k tris' },
+    boxColliderOverride: true,
+    doorRig: {
+      doorType: 'hinged',
+      slideAxis: 'x',
+      openingMin: 0,
+      openingMax: 1.0,
+      hingeSide: 'left',
+      swingAngleDeg: 90,
+      promptEn: 'Open Main Door',
+      promptAr: 'فتح الباب الرئيسي',
+      collisionPreset: 'box',
+    },
   },
   // Built-in Furniture in Scene
   {
@@ -300,6 +513,9 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 18200,
     visible: true,
     locked: false,
+    revitCategory: 'Furniture',
+    levelId: 'level_0',
+    dimensionsM: [3.1, 1.05, 0.82],
   },
   {
     id: 'Living_Coffee_Table',
@@ -312,6 +528,9 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 4920,
     visible: true,
     locked: false,
+    revitCategory: 'Furniture',
+    levelId: 'level_0',
+    dimensionsM: [1.3, 0.78, 0.38],
   },
   {
     id: 'Courtyard_Olive_Feature',
@@ -324,6 +543,10 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 27400,
     visible: true,
     locked: false,
+    revitCategory: 'Foliage',
+    levelId: 'site_pool',
+    dimensionsM: [1.4, 1.4, 2.3],
+    customProps: { WindSway: 'Outdoor Leaf Tips Only' },
   },
   // Lights & Probes
   {
@@ -337,6 +560,9 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 420,
     visible: true,
     locked: false,
+    revitCategory: 'Generic Model',
+    levelId: 'site_pool',
+    dimensionsM: [10.8, 0.06, 0.05],
   },
   {
     id: 'Pool_Underwater_Lights',
@@ -349,6 +575,9 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 560,
     visible: true,
     locked: false,
+    revitCategory: 'Pool',
+    levelId: 'site_pool',
+    dimensionsM: [0.06, 2.8, 0.12],
   },
   {
     id: 'ReflectionProbe_Courtyard',
@@ -361,6 +590,9 @@ export const VILLA_INITIAL_NODES: SceneNodeInfo[] = [
     triangles: 120,
     visible: true,
     locked: true,
+    revitCategory: 'Generic Model',
+    levelId: 'level_1',
+    dimensionsM: [12.0, 12.0, 6.0],
   },
 ];
 
@@ -412,7 +644,7 @@ export const INITIAL_CAMERAS: SavedCameraItem[] = [
     position: [12.5, 13.8, 12.2],
     target: [0.0, 0.6, 0.5],
     fov: 42,
-    preset: 'day',
+    preset: 'morning',
     accentHex: '#93A2B2',
   },
 ];
