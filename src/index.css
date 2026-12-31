@@ -1,0 +1,188 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *, [data-theme="oled"], [data-theme="oled"] *));
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sadeem-base: #0F1419;
+  --sadeem-panel: #151C24;
+  --sadeem-elevated: #1C2530;
+  --sadeem-border: #27323F;
+  --sadeem-text: #E6EDF3;
+  --sadeem-muted: #93A2B2;
+  --sadeem-accent: #4EB6F2;
+  --sadeem-accent-hover: #64C2F6;
+  --sadeem-accent-pressed: #35A0E0;
+  --sadeem-accent-ink: #071A26;
+  --sadeem-accent-text: #4EB6F2;
+  --sadeem-surface-overlay: rgba(21, 28, 36, 0.92);
+  --sadeem-amber: #F59E0B;
+  --sadeem-danger: #EF4444;
+  --sadeem-success: #22C55E;
+}
+
+[data-theme="oled"] {
+  color-scheme: dark;
+  --sadeem-base: #000000;
+  --sadeem-panel: #0A0D12;
+  --sadeem-elevated: #121820;
+  --sadeem-border: #1E2732;
+  --sadeem-text: #EDF2F7;
+  --sadeem-muted: #8B99A8;
+  --sadeem-accent: #4EB6F2;
+  --sadeem-accent-hover: #64C2F6;
+  --sadeem-accent-pressed: #35A0E0;
+  --sadeem-accent-ink: #071A26;
+  --sadeem-accent-text: #4EB6F2;
+  --sadeem-surface-overlay: rgba(10, 13, 18, 0.94);
+  --sadeem-amber: #F59E0B;
+  --sadeem-danger: #EF4444;
+  --sadeem-success: #22C55E;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --sadeem-base: #F2F5F8;
+  --sadeem-panel: #FFFFFF;
+  --sadeem-elevated: #E8EEF3;
+  --sadeem-border: #CBD5E1;
+  --sadeem-text: #0F172A;
+  --sadeem-muted: #475569;
+  --sadeem-accent: #4EB6F2;
+  --sadeem-accent-hover: #64C2F6;
+  --sadeem-accent-pressed: #35A0E0;
+  --sadeem-accent-ink: #071A26;
+  --sadeem-accent-text: #026AA2;
+  --sadeem-surface-overlay: rgba(255, 255, 255, 0.94);
+  --sadeem-amber: #B45309;
+  --sadeem-danger: #DC2626;
+  --sadeem-success: #15803D;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--sadeem-base);
+  color: var(--sadeem-text);
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+html[lang="en"] body {
+  font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* MIRVA No-Select UI Guard (exempt inputs, textareas, and explicit selectable regions) */
+.mirva-ui-chrome {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mirva-ui-chrome input,
+.mirva-ui-chrome textarea,
+.mirva-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Visible accessible focus ring */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--sadeem-accent);
+  outline-offset: 2px;
+}
+
+/* SVG Transform Rule */
+.svg-transform-group {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Subtle architectural blueprint drafting grid for Hub hero / empty states */
+.blueprint-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.14) 1px, transparent 1px),
+    linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 64px 64px, 64px 64px, 16px 16px, 16px 16px;
+}
+
+/* Custom sleek thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--sadeem-border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sadeem-muted);
+}
+
+/* Range slider styling */
+input[type="range"].sadeem-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--sadeem-border);
+  outline: none;
+}
+input[type="range"].sadeem-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--sadeem-accent);
+  border: 2px solid var(--sadeem-accent-ink);
+  cursor: pointer;
+}
+input[type="range"].sadeem-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--sadeem-accent);
+  border: 2px solid var(--sadeem-accent-ink);
+  cursor: pointer;
+}
+
+/* Motion discipline: transform & opacity only, honor prefers-reduced-motion */
+.mirva-motion {
+  transition-property: transform, opacity;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mirva-motion,
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

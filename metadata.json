@@ -1,0 +1,6 @@
+{
+  "name": "SADEEM (سديم) V1.0 — MIRVA Architectural 3D Studio",
+  "description": "Local-first architectural 3D viewing, per-face PBR material painting, staging, and visualization studio in the MIRVA ecosystem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
